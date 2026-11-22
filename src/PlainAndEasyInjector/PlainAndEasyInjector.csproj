@@ -1,0 +1,116 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
+    <PackageId>PlainAndEasyInjector</PackageId>
+    <Description>Mono.Cecil runtime loader and C# IL code-patching library for Unity Mono games.</Description>
+
+    <_ResolvedGameManaged>$(GameManaged)</_ResolvedGameManaged>
+    <_ResolvedGameManaged Condition="'$(_ResolvedGameManaged)' == ''">$(GameManagedDir)</_ResolvedGameManaged>
+    <_ResolvedGameManaged Condition="'$(_ResolvedGameManaged)' == ''">$(GAME_MANAGED_DIR)</_ResolvedGameManaged>
+    <_HasRealUnity>false</_HasRealUnity>
+    <_HasRealUnity Condition="'$(_ResolvedGameManaged)' != '' and Exists('$(_ResolvedGameManaged)\UnityEngine.CoreModule.dll') and Exists('$(_ResolvedGameManaged)\UnityEngine.AudioModule.dll')">true</_HasRealUnity>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(_HasRealUnity)' == 'true'">
+    <Reference Include="$(_ResolvedGameManaged)\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(_ResolvedGameManaged)\UnityEngine.AudioModule.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(_HasRealUnity)' != 'true'">
+    <ProjectReference Include="..\..\tools\UnityStubs\UnityEngine.CoreModule\UnityEngine.CoreModule.csproj"
+                      Private="false"
+                      PrivateAssets="all"
+                      Pack="false" />
+    <ProjectReference Include="..\..\tools\UnityStubs\UnityEngine.AudioModule\UnityEngine.AudioModule.csproj"
+                      Private="false"
+                      PrivateAssets="all"
+                      Pack="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="buildTransitive\PlainAndEasyInjector.targets" Pack="true" PackagePath="buildTransitive\" />
+  </ItemGroup>
+
+  <Target Name="_RequireRealUnityForRelease" BeforeTargets="BeforeBuild"
+          Condition="'$(_HasRealUnity)' != 'true' and '$(Configuration)' == 'Release'">
+    <Error Text="Release builds of PlainAndEasyInjector require real UnityEngine DLLs. Pass -p:GameManaged=&quot;&lt;path-to-Unity-Managed&gt;&quot; or set GAME_MANAGED_DIR." />
+  </Target>
+
+  <Target Name="_RequireRealUnityForPack" BeforeTargets="GenerateNuspec;_GetPackageFiles"
+          Condition="'$(_HasRealUnity)' != 'true'">
+    <Error Text="Packing PlainAndEasyInjector requires real UnityEngine DLLs. Pass -p:GameManaged=&quot;&lt;path-to-Unity-Managed&gt;&quot; or set GAME_MANAGED_DIR." />
+  </Target>
+
+  <!-- Also flow ingame/PlainAndEasyInjector.{dll,pdb} across sibling ProjectReference consumers -->
+  <Target Name="_ExposeInGameCopyToReferencingProjects"
+          BeforeTargets="GetCopyToOutputDirectoryItems"
+          Condition="'$(TargetFramework)' == 'net10.0'">
+    <MSBuild Projects="$(MSBuildProjectFullPath)"
+             Targets="Build"
+             Properties="TargetFramework=netstandard2.1;Configuration=$(Configuration);GameManaged=$(_ResolvedGameManaged)">
+      <Output TaskParameter="TargetOutputs" ItemName="_RefInGameTargetOutput" />
+    </MSBuild>
+    <PropertyGroup>
+      <_RefInGameOutDir>@(_RefInGameTargetOutput->'%(RootDir)%(Directory)')</_RefInGameOutDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <ContentWithTargetPath Include="$(_RefInGameOutDir)PlainAndEasyInjector.dll"
+                             Condition="Exists('$(_RefInGameOutDir)PlainAndEasyInjector.dll')">
+        <TargetPath>ingame\PlainAndEasyInjector.dll</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ContentWithTargetPath>
+      <ContentWithTargetPath Include="$(_RefInGameOutDir)PlainAndEasyInjector.pdb"
+                             Condition="Exists('$(_RefInGameOutDir)PlainAndEasyInjector.pdb')">
+        <TargetPath>ingame\PlainAndEasyInjector.pdb</TargetPath>
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+        <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      </ContentWithTargetPath>
+    </ItemGroup>
+  </Target>
+
+  <!-- Stage only PlainAndEasyInjector.{dll,pdb} (netstandard2.1) into $(OutDir)ingame\ for local builds -->
+  <Target Name="BuildAndStageInGameCopy" AfterTargets="Build" Condition="'$(TargetFramework)' == 'net10.0'">
+    <MSBuild Projects="$(MSBuildProjectFullPath)"
+             Targets="Build"
+             Properties="TargetFramework=netstandard2.1;Configuration=$(Configuration);GameManaged=$(_ResolvedGameManaged)">
+      <Output TaskParameter="TargetOutputs" ItemName="_InGameTargetOutput" />
+    </MSBuild>
+    <PropertyGroup>
+      <_InGameOutDir>@(_InGameTargetOutput->'%(RootDir)%(Directory)')</_InGameOutDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_InGameCopyFile Include="$(_InGameOutDir)PlainAndEasyInjector.dll"
+                       Condition="Exists('$(_InGameOutDir)PlainAndEasyInjector.dll')" />
+      <_InGameCopyFile Include="$(_InGameOutDir)PlainAndEasyInjector.pdb"
+                       Condition="Exists('$(_InGameOutDir)PlainAndEasyInjector.pdb')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_InGameCopyFile)" DestinationFolder="$(OutDir)ingame" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- Include ingame/netstandard2.1/PlainAndEasyInjector.{dll,pdb} in the NuGet package (never Mono.Cecil* or UnityEngine*) -->
+  <Target Name="_StagePackageInGameFiles" BeforeTargets="_GetPackageFiles" Condition="'$(_HasRealUnity)' == 'true'">
+    <MSBuild Projects="$(MSBuildProjectFullPath)"
+             Targets="Build"
+             Properties="TargetFramework=netstandard2.1;Configuration=$(Configuration);GameManaged=$(_ResolvedGameManaged)">
+      <Output TaskParameter="TargetOutputs" ItemName="_PackInGameOutput" />
+    </MSBuild>
+    <PropertyGroup>
+      <_PackInGameDir>@(_PackInGameOutput->'%(RootDir)%(Directory)')</_PackInGameDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <_PackageFiles Include="$(_PackInGameDir)PlainAndEasyInjector.dll"
+                     Condition="Exists('$(_PackInGameDir)PlainAndEasyInjector.dll')"
+                     PackagePath="ingame\netstandard2.1" />
+      <_PackageFiles Include="$(_PackInGameDir)PlainAndEasyInjector.pdb"
+                     Condition="Exists('$(_PackInGameDir)PlainAndEasyInjector.pdb')"
+                     PackagePath="ingame\netstandard2.1" />
+    </ItemGroup>
+  </Target>
+</Project>

@@ -1,0 +1,12 @@
+{
+  "solution": {
+    "path": "EasyModMaker.slnx",
+    "projects": [
+      "src\\AssetBundleModifier\\AssetBundleModifier.csproj",
+      "src\\PlainAndEasyInjector\\PlainAndEasyInjector.csproj",
+      "tests\\AssetBundleModifier.Tests\\AssetBundleModifier.Tests.csproj",
+      "tools\\UnityStubs\\UnityEngine.AudioModule\\UnityEngine.AudioModule.csproj",
+      "tools\\UnityStubs\\UnityEngine.CoreModule\\UnityEngine.CoreModule.csproj"
+    ]
+  }
+}

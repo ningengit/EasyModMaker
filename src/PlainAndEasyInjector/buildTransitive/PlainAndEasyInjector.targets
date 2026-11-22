@@ -1,0 +1,15 @@
+<Project>
+  <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETCoreApp'">
+    <_PaeInGameFile Include="$(MSBuildThisFileDirectory)..\ingame\netstandard2.1\PlainAndEasyInjector.dll"
+                    Condition="Exists('$(MSBuildThisFileDirectory)..\ingame\netstandard2.1\PlainAndEasyInjector.dll')" />
+    <_PaeInGameFile Include="$(MSBuildThisFileDirectory)..\ingame\netstandard2.1\PlainAndEasyInjector.pdb"
+                    Condition="Exists('$(MSBuildThisFileDirectory)..\ingame\netstandard2.1\PlainAndEasyInjector.pdb')" />
+    <None Include="@(_PaeInGameFile)">
+      <Link>ingame\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      <ExcludeFromSingleFile>true</ExcludeFromSingleFile>
+      <Visible>false</Visible>
+    </None>
+  </ItemGroup>
+</Project>
