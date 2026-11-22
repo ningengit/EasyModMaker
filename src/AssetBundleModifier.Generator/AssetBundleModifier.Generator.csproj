@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AssetBundleModifier\AssetBundleModifier.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AssetsTools.NET" />
+    <PackageReference Include="AssetsTools.NET.MonoCecil" />
+    <PackageReference Include="Mono.Cecil" />
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+</Project>

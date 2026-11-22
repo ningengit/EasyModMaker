@@ -102,7 +102,9 @@ public sealed partial class Patcher
             // 5) hooks that use GetMember/SetMember/CallMethod/Argument need this library next to the patched DLL
             var libAssembly = typeof(Patcher).Assembly;
             var libName = libAssembly.GetName().Name!;
-            if (!shipped.Contains(libName) && dirty.Any(m => m.AssemblyReferences.Any(r => r.Name == libName)))
+            if (!shipped.Contains(libName) &&
+                (dirty.Any(m => m.AssemblyReferences.Any(r => r.Name == libName)) ||
+                 hookModules.Any(h => h.Module.AssemblyReferences.Any(r => r.Name == libName))))
             {
                 var lib = HookSource(libAssembly);
                 CopyWithPdb(lib, Path.Combine(staging, libName + ".dll"));

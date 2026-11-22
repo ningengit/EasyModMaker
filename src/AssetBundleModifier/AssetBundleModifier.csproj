@@ -7,6 +7,7 @@
 
   <ItemGroup>
     <PackageReference Include="AssetsTools.NET" />
+    <PackageReference Include="AssetsTools.NET.MonoCecil" />
     <PackageReference Include="System.Text.Json" />
     <PackageReference Include="PolySharp" PrivateAssets="all" />
   </ItemGroup>

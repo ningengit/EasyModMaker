@@ -37,6 +37,7 @@ public sealed class ModPlanTests
         public bool AssetExists(AssetAddress address)
             => assets.ContainsKey((address.File, address.Inner, address.PathId));
 
+        public int? TryGetAssetClassId(AssetAddress address) => null;
         public string? TryGetAssetTypeName(AssetAddress address) => null;
 
         public int ResolveFileId(AssetContainer from, AssetContainer to)
@@ -45,10 +46,17 @@ public sealed class ModPlanTests
         public void MarkDirty(AssetAddress address) => Dirty.Add(address);
         public MemoryStream GetResourceStream(string resourceName, bool allowCreate) => throw new NotSupportedException();
         public long AppendOrReplaceResourceSlice(string resourceName, long oldOffset, long oldSize, byte[] newData) => throw new NotSupportedException();
+        public long AppendResourceBytes(string resourceName, byte[] data, bool allowCreate) => throw new NotSupportedException();
+        public void FindOrCreateAudioResourceTarget(AssetContainer container, out string mSource, out string resName) => throw new NotSupportedException();
         public long AllocateNextPathId(AssetContainer container) => throw new NotSupportedException();
+        public (long PathId, AssetTypeValueField Field) CreateOrGetNamedAsset(AssetContainer container, int classId, string assetName) => throw new NotSupportedException();
         public long AddAsset(AssetContainer container, int classId, AssetTypeValueField baseField, long? requestedPathId = null) => throw new NotSupportedException();
+        public void RegisterAssetForLoad(AssetContainer container, long pathId, string containerKey) => throw new NotSupportedException();
+        public string? CacheAddedSource(string subfolder, string fileName, string sourcePath) => null;
+        public AssetTypeValueField CreateArrayElementTemplate(AssetTypeValueField arrayField) => throw new NotSupportedException();
         public void RecordAddedAsset(AddedAssetRecord record) => throw new NotSupportedException();
         public string ResolveLocalFile(string relativeOrAbsolutePath) => relativeOrAbsolutePath;
+        public void Log(string message) { }
     }
 
     private static AssetTypeValueField MakeScalar(string name, AssetValueType vt, string typeName, object? val)

@@ -8,8 +8,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\AssetBundleModifier\AssetBundleModifier.csproj" />
+    <ProjectReference Include="..\..\src\AssetBundleModifier.Media\AssetBundleModifier.Media.csproj" />
+    <ProjectReference Include="..\..\src\AssetBundleModifier.Generator\AssetBundleModifier.Generator.csproj"
+                      Condition="'$(TargetFramework)' != 'net472'" />
     <ProjectReference Include="..\..\src\PlainAndEasyInjector\PlainAndEasyInjector.csproj"
                       Condition="'$(TargetFramework)' != 'net472'" />
+    <Reference Include="System.Net.Http" Condition="'$(TargetFramework)' == 'net472'" />
   </ItemGroup>
 
   <ItemGroup>

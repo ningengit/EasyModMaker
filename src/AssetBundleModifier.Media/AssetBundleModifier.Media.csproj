@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <PackageId>AssetBundleModifier.Media</PackageId>
+    <Description>Audio (WAV/OGG to FSB5) and Texture/Sprite (PNG to Unity Texture2D/Sprite) patch operations for AssetBundleModifier.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AssetBundleModifier\AssetBundleModifier.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Fmod5Sharp" />
+    <PackageReference Include="StbImageSharp" />
+    <PackageReference Include="NVorbis" />
+    <PackageReference Include="PolySharp" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

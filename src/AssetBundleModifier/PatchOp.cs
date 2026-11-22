@@ -8,15 +8,23 @@ public interface IPatchHost
     PatchOptions Options { get; }
     AssetTypeValueField GetRootField(AssetAddress address);
     bool AssetExists(AssetAddress address);
+    int? TryGetAssetClassId(AssetAddress address);
     string? TryGetAssetTypeName(AssetAddress address);
     int ResolveFileId(AssetContainer from, AssetContainer to);
     void MarkDirty(AssetAddress address);
     MemoryStream GetResourceStream(string resourceName, bool allowCreate);
     long AppendOrReplaceResourceSlice(string resourceName, long oldOffset, long oldSize, byte[] newData);
+    long AppendResourceBytes(string resourceName, byte[] data, bool allowCreate);
+    void FindOrCreateAudioResourceTarget(AssetContainer container, out string mSource, out string resName);
     long AllocateNextPathId(AssetContainer container);
+    (long PathId, AssetTypeValueField Field) CreateOrGetNamedAsset(AssetContainer container, int classId, string assetName);
     long AddAsset(AssetContainer container, int classId, AssetTypeValueField baseField, long? requestedPathId = null);
+    void RegisterAssetForLoad(AssetContainer container, long pathId, string containerKey);
+    string? CacheAddedSource(string subfolder, string fileName, string sourcePath);
+    AssetTypeValueField CreateArrayElementTemplate(AssetTypeValueField arrayField);
     void RecordAddedAsset(AddedAssetRecord record);
     string ResolveLocalFile(string relativeOrAbsolutePath);
+    void Log(string message);
 }
 
 public sealed class PatchVerifyContext
@@ -36,6 +44,7 @@ public sealed class PatchVerifyContext
     public AssetTypeValueField GetRootField() => host.GetRootField(Target);
     public AssetTypeValueField GetRootField(AssetAddress address) => host.GetRootField(address);
     public bool AssetExists(AssetAddress address) => host.AssetExists(address);
+    public int? TryGetAssetClassId(AssetAddress address) => host.TryGetAssetClassId(address);
     public string? TryGetAssetTypeName(AssetAddress address) => host.TryGetAssetTypeName(address);
     public int ResolveFileId(AssetContainer from, AssetContainer to) => host.ResolveFileId(from, to);
     public string ResolveLocalFile(string relativeOrAbsolutePath) => host.ResolveLocalFile(relativeOrAbsolutePath);
@@ -89,6 +98,7 @@ public sealed class PatchApplyContext
     public AssetTypeValueField GetRootField() => host.GetRootField(Target);
     public AssetTypeValueField GetRootField(AssetAddress address) => host.GetRootField(address);
     public bool AssetExists(AssetAddress address) => host.AssetExists(address);
+    public int? TryGetAssetClassId(AssetAddress address) => host.TryGetAssetClassId(address);
     public string? TryGetAssetTypeName(AssetAddress address) => host.TryGetAssetTypeName(address);
     public int ResolveFileId(AssetContainer from, AssetContainer to) => host.ResolveFileId(from, to);
     public string ResolveLocalFile(string relativeOrAbsolutePath) => host.ResolveLocalFile(relativeOrAbsolutePath);
@@ -102,14 +112,34 @@ public sealed class PatchApplyContext
     public long AppendOrReplaceResourceSlice(string resourceName, long oldOffset, long oldSize, byte[] newData)
         => host.AppendOrReplaceResourceSlice(resourceName, oldOffset, oldSize, newData);
 
+    public long AppendResourceBytes(string resourceName, byte[] data, bool allowCreate)
+        => host.AppendResourceBytes(resourceName, data, allowCreate);
+
+    public void FindOrCreateAudioResourceTarget(AssetContainer container, out string mSource, out string resName)
+        => host.FindOrCreateAudioResourceTarget(container, out mSource, out resName);
+
     public long AllocateNextPathId(AssetContainer container)
         => host.AllocateNextPathId(container);
+
+    public (long PathId, AssetTypeValueField Field) CreateOrGetNamedAsset(AssetContainer container, int classId, string assetName)
+        => host.CreateOrGetNamedAsset(container, classId, assetName);
 
     public long AddAsset(AssetContainer container, int classId, AssetTypeValueField baseField, long? requestedPathId = null)
         => host.AddAsset(container, classId, baseField, requestedPathId);
 
+    public void RegisterAssetForLoad(AssetContainer container, long pathId, string containerKey)
+        => host.RegisterAssetForLoad(container, pathId, containerKey);
+
+    public string? CacheAddedSource(string subfolder, string fileName, string sourcePath)
+        => host.CacheAddedSource(subfolder, fileName, sourcePath);
+
+    public AssetTypeValueField CreateArrayElementTemplate(AssetTypeValueField arrayField)
+        => host.CreateArrayElementTemplate(arrayField);
+
     public void RecordAddedAsset(AddedAssetRecord record)
         => host.RecordAddedAsset(record);
+
+    public void Log(string message) => host.Log(message);
 }
 
 public interface IPatchOp

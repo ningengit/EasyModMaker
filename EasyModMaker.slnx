@@ -4,6 +4,8 @@
     <Project Path="tools/UnityStubs/UnityEngine.CoreModule/UnityEngine.CoreModule.csproj" />
   </Folder>
   <Project Path="src/AssetBundleModifier/AssetBundleModifier.csproj" />
+  <Project Path="src/AssetBundleModifier.Generator/AssetBundleModifier.Generator.csproj" />
+  <Project Path="src/AssetBundleModifier.Media/AssetBundleModifier.Media.csproj" />
   <Project Path="src/PlainAndEasyInjector/PlainAndEasyInjector.csproj" />
   <Project Path="tests/AssetBundleModifier.Tests/AssetBundleModifier.Tests.csproj" />
 </Solution>

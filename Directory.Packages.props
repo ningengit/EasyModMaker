@@ -8,6 +8,7 @@
     <PackageVersion Include="AssetsTools.NET" Version="3.0.5" />
     <PackageVersion Include="AssetsTools.NET.MonoCecil" Version="3.0.4" />
     <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
+    <PackageVersion Include="Krafs.Publicizer" Version="2.3.2" />
     <!-- Keep original media versions during equivalence migration; upgrade afterwards -->
     <PackageVersion Include="Fmod5Sharp" Version="3.0.1" />
     <PackageVersion Include="StbImageSharp" Version="2.27.14" />
