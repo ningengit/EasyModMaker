@@ -9,9 +9,9 @@
     <PackageVersion Include="AssetsTools.NET.MonoCecil" Version="3.0.4" />
     <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
     <PackageVersion Include="Krafs.Publicizer" Version="2.3.2" />
-    <!-- Keep original media versions during equivalence migration; upgrade afterwards -->
-    <PackageVersion Include="Fmod5Sharp" Version="3.0.1" />
-    <PackageVersion Include="StbImageSharp" Version="2.27.14" />
+    <PackageVersion Include="Fmod5Sharp" Version="3.1.0" />
+    <PackageVersion Include="Microsoft.Bcl.Memory" Version="11.0.0" />
+    <PackageVersion Include="StbImageSharp" Version="2.30.16" />
     <PackageVersion Include="NVorbis" Version="0.10.5" />
     <PackageVersion Include="System.Text.Json" Version="11.0.0" />
     <PackageVersion Include="PolySharp" Version="1.17.1" />
