@@ -3,6 +3,7 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <PackageId>AssetBundleModifier.Media</PackageId>
     <Description>Audio (WAV/OGG to FSB5) and Texture/Sprite (PNG to Unity Texture2D/Sprite) patch operations for AssetBundleModifier.</Description>
+    <PackageTags>unity;modding;assets;texture;audio;fsb5</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

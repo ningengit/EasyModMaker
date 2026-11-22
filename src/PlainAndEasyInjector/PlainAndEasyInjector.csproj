@@ -3,6 +3,9 @@
     <TargetFrameworks>net10.0;netstandard2.1</TargetFrameworks>
     <PackageId>PlainAndEasyInjector</PackageId>
     <Description>Mono.Cecil runtime loader and C# IL code-patching library for Unity Mono games.</Description>
+    <PackageTags>unity;modding;mono-cecil;il-patching;injector</PackageTags>
+    <!-- ingame/netstandard2.1/PlainAndEasyInjector.dll is intentionally staged outside lib/ via buildTransitive/PlainAndEasyInjector.targets (not a compile reference). -->
+    <NoWarn>$(NoWarn);NU5100</NoWarn>
 
     <_ResolvedGameManaged>$(GameManaged)</_ResolvedGameManaged>
     <_ResolvedGameManaged Condition="'$(_ResolvedGameManaged)' == ''">$(GameManagedDir)</_ResolvedGameManaged>

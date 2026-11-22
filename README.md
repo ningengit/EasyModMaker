@@ -4,8 +4,10 @@ Modular, game-agnostic C# Unity Mono modding toolkit (MIT license).
 
 ## Projects
 
-- **`src/AssetBundleModifier`** (`netstandard2.0`): Strongly-typed asset addressing (`AssetAddress`, `Handle<T>`, expression-based `FieldPath`, `ModPlan`, `AssetEditor<T>`, `IPatchOp`, `BackupStore`).
-- **`src/PlainAndEasyInjector`** (`net10.0;netstandard2.1`): Offline Mono.Cecil IL code patcher and runtime hook/asset loader for Unity Mono games.
+- **`src/AssetBundleModifier`** (`netstandard2.0`, NuGet `AssetBundleModifier`): Strongly-typed asset addressing and patching core (`AssetAddress`, `Handle<T>`, expression-based `FieldPath`, `ModPlan`, `AssetEditor<T>`, `AssetPatcher`, `IPatchOp`, `BackupStore`, `ClassDataResolver`) for Unity `.assets` files and AssetBundles.
+- **`src/AssetBundleModifier.Media`** (`netstandard2.0`, NuGet `AssetBundleModifier.Media`): Texture/Sprite (PNG to Unity `Texture2D`/`Sprite`) and Audio (WAV/OGG to FSB5 `AudioClip`) patch operations for `AssetBundleModifier`.
+- **`src/PlainAndEasyInjector`** (`net10.0;netstandard2.1`, NuGet `PlainAndEasyInjector`): Offline Mono.Cecil IL code patcher and runtime hook/asset loader for Unity Mono games (packs `ingame/netstandard2.1/PlainAndEasyInjector.dll` and `buildTransitive/PlainAndEasyInjector.targets`).
+- **`src/AssetBundleModifier.Generator`** (`net10.0;net11.0`, local CLI tool, not packed): `sync-types` generator producing strongly-typed `Handle<T>` and `MonoBehaviour` address classes from a game's Unity data.
 - **`tests/AssetBundleModifier.Tests`** (`net472;net10.0;net11.0`): xUnit v3 test suite.
 
 ## Building

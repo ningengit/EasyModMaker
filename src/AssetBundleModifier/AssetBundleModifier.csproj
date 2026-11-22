@@ -3,6 +3,7 @@
     <TargetFramework>netstandard2.0</TargetFramework>
     <PackageId>AssetBundleModifier</PackageId>
     <Description>Strongly-typed C# asset-patching core for Unity .assets files and AssetBundles.</Description>
+    <PackageTags>unity;modding;assets;assetbundle;assetstools</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
