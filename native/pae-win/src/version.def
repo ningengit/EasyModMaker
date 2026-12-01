@@ -1,0 +1,18 @@
+EXPORTS
+    GetFileVersionInfoA      = PaeProxy_GetFileVersionInfoA      @1
+    GetFileVersionInfoByHandle = PaeProxy_GetFileVersionInfoByHandle @2
+    GetFileVersionInfoExA    = PaeProxy_GetFileVersionInfoExA    @3
+    GetFileVersionInfoExW    = PaeProxy_GetFileVersionInfoExW    @4
+    GetFileVersionInfoSizeA  = PaeProxy_GetFileVersionInfoSizeA  @5
+    GetFileVersionInfoSizeExA = PaeProxy_GetFileVersionInfoSizeExA @6
+    GetFileVersionInfoSizeExW = PaeProxy_GetFileVersionInfoSizeExW @7
+    GetFileVersionInfoSizeW  = PaeProxy_GetFileVersionInfoSizeW  @8
+    GetFileVersionInfoW      = PaeProxy_GetFileVersionInfoW      @9
+    VerFindFileA             = PaeProxy_VerFindFileA             @10
+    VerFindFileW             = PaeProxy_VerFindFileW             @11
+    VerInstallFileA          = PaeProxy_VerInstallFileA          @12
+    VerInstallFileW          = PaeProxy_VerInstallFileW          @13
+    VerLanguageNameA         = PaeProxy_VerLanguageNameA         @14
+    VerLanguageNameW         = PaeProxy_VerLanguageNameW         @15
+    VerQueryValueA           = PaeProxy_VerQueryValueA           @16
+    VerQueryValueW           = PaeProxy_VerQueryValueW           @17
