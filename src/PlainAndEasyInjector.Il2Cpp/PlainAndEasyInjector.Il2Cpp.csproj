@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <StartupObject>PlainAndEasyInjector.Il2Cpp.CliProgram</StartupObject>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PlainAndEasyInjector\PlainAndEasyInjector.csproj" />
+    <ProjectReference Include="..\PlainAndEasyInjector.Il2Cpp.Runtime\PlainAndEasyInjector.Il2Cpp.Runtime.csproj" />
+    <ProjectReference Include="$(Il2CppStudioCoreProject)"
+                      Condition="'$(Il2CppStudioCoreProject)' != '' and Exists('$(Il2CppStudioCoreProject)')" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>PaeRepoRoot</_Parameter1>
+      <_Parameter2>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)..\..'))</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <Target Name="_RequireIl2CppStudioCore" BeforeTargets="BeforeBuild">
+    <Error Condition="'$(Il2CppStudioCoreProject)' == '' or !Exists('$(Il2CppStudioCoreProject)')"
+           Text="Il2CppStudioCoreProject is not configured. Set it in Directory.Build.user.props or via -p:Il2CppStudioCoreProject=&lt;path-to-Il2CppStudio.Core.csproj&gt;." />
+  </Target>
+</Project>

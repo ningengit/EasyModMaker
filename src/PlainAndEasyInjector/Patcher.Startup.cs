@@ -23,6 +23,8 @@ public sealed partial class Patcher
     // ------------------------------------------------------------------
     public void AddMod<TMod>() where TMod : class
     {
+        if (IsExternalBackend)
+            throw new NotSupportedException("AddMod<TMod> is not yet implemented for IL2CPP backends.");
         var t = typeof(TMod);
         bool isMonoBehaviour = false;
         for (var b = t.BaseType; b != null && !isMonoBehaviour; b = b.BaseType) isMonoBehaviour = b.FullName == "UnityEngine.MonoBehaviour";
@@ -35,6 +37,11 @@ public sealed partial class Patcher
     /// name: shown in the config's [Mods] section, where it can be switched off.
     public void RunAtGameStart(Action hook, string? name = null)
     {
+        if (IsExternalBackend)
+        {
+            ExternalBackend.AddRunAtGameStart(hook, name);
+            return;
+        }
         PrepareHook(hook, module);   // validates it and makes sure its assembly ships with the game
         startupItems.Add((hook, name ?? $"{hook.Method.DeclaringType?.DeclaringType?.Name ?? "Startup"}.RunAtGameStart{startupItems.Count + 1}"));
     }

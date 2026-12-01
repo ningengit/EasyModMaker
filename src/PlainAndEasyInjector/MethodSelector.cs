@@ -9,11 +9,14 @@ namespace PlainAndEasyInjector;
 public sealed class MethodSelector<T> where T : class
 {
     readonly Patcher patcher;
-    readonly TypeDefinition type;
+    readonly TypeDefinition? type;
+    readonly Type? backendType;
+    readonly string? backendTypeName;
     readonly string name;
     readonly string[]? args;
 
     internal MethodSelector(Patcher p, TypeDefinition t, string n, string[]? a = null) { patcher = p; type = t; name = n; args = a; }
+    internal MethodSelector(Patcher p, Type? clrType, string? typeName, string n, string[]? a = null) { patcher = p; backendType = clrType; backendTypeName = typeName; name = n; args = a; }
 
     // ----- explicit overload selection (only needed if nothing below can tell the overloads apart) -----
     // Each returns a NEW selector, so a selector you keep in a variable is never changed by them.
@@ -24,9 +27,14 @@ public sealed class MethodSelector<T> where T : class
     public MethodSelector<T> Args<A1, A2, A3, A4>() => Pick(typeof(A1), typeof(A2), typeof(A3), typeof(A4));
     public MethodSelector<T> Args(params Type[] types) => Pick(types);
     /// For parameter types you can't reference, e.g. ArgsByName("Game.Secret", "System.Int32").
-    public MethodSelector<T> ArgsByName(params string[] fullNames) => new(patcher, type, name, fullNames);
+    public MethodSelector<T> ArgsByName(params string[] fullNames)
+        => patcher.IsExternalBackend ? new(patcher, backendType, backendTypeName, name, fullNames) : new(patcher, type!, name, fullNames);
 
-    MethodSelector<T> Pick(params Type[] types) => new(patcher, type, name, types.Select(Patcher.CecilName).ToArray());
+    MethodSelector<T> Pick(params Type[] types)
+    {
+        var names = types.Select(Patcher.CecilName).ToArray();
+        return patcher.IsExternalBackend ? new(patcher, backendType, backendTypeName, name, names) : new(patcher, type!, name, names);
+    }
 
     static string Sig(MethodDefinition m) => $"{m.ReturnType.FullName} {m.Name}({string.Join(", ", m.Parameters.Select(p => p.ParameterType.FullName))})";
 
@@ -34,11 +42,12 @@ public sealed class MethodSelector<T> where T : class
     /// ref/out/in parameters match their plain type (int matches 'ref int') unless an overload matches exactly.
     MethodDefinition Resolve(Type[]? hookArgs, Type? hookResult, bool allowVoidForBool = false)
     {
-        var all = type.Methods.Where(m => m.Name == name && m.HasBody).ToList();
+        var t = type ?? throw new InvalidOperationException("Target type metadata is not available for this backend.");
+        var all = t.Methods.Where(m => m.Name == name && m.HasBody).ToList();
         if (all.Count == 0)
         {
-            var similar = type.Methods.Where(m => m.HasBody && !m.Name.StartsWith("<") && m.Name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0).Select(m => m.Name).Distinct();
-            throw new InvalidOperationException($"No method '{name}' with a body on {type.FullName}." +
+            var similar = t.Methods.Where(m => m.HasBody && !m.Name.StartsWith("<") && m.Name.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0).Select(m => m.Name).Distinct();
+            throw new InvalidOperationException($"No method '{name}' with a body on {t.FullName}." +
                 (similar.Any() ? $" Did you mean: {string.Join(", ", similar)}?" : ""));
         }
         var hits = all;
@@ -135,6 +144,11 @@ public sealed class MethodSelector<T> where T : class
     void AddNoSelf(Delegate hook, bool before, bool returnsValue)
     {
         var result = returnsValue ? hook.Method.ReturnType : null;
+        if (patcher.IsExternalBackend)
+        {
+            RegisterExternalHook(hook, before, returnsValue, HookArgMode.None, hasSelf: false, null, result, before && returnsValue);
+            return;
+        }
         var m = Resolve(null, result, allowVoidForBool: before && returnsValue);
         patcher.Inject(m, hook, before, returnsValue, Patcher.ArgMode.None, hasSelf: false);
     }
@@ -145,6 +159,13 @@ public sealed class MethodSelector<T> where T : class
         var ga = hook.GetType().GetGenericArguments();
         var argTypes = ga.Skip(1).Take(ga.Length - 2).ToArray();
         var result = ga[ga.Length - 1];
+
+        if (patcher.IsExternalBackend)
+        {
+            var extMode = argTypes.Length == 0 ? HookArgMode.None : HookArgMode.ByValue;
+            RegisterExternalHook(hook, isBefore: true, returnsValue: true, extMode, hasSelf: true, argTypes, result, allowVoidForBool: true);
+            return;
+        }
 
         var m = Resolve(argTypes, result, allowVoidForBool: true);
         var mode = argTypes.Length == 0 ? Patcher.ArgMode.None : Patcher.ArgMode.ByValue;
@@ -160,6 +181,12 @@ public sealed class MethodSelector<T> where T : class
         var ga = hook.GetType().GetGenericArguments();
         var result = !returnsValue ? null : before ? ga[ga.Length - 1] : ga[1];
 
+        if (patcher.IsExternalBackend)
+        {
+            RegisterExternalHook(hook, before, returnsValue, HookArgMode.Dictionary, hasSelf: true, null, result, before && returnsValue);
+            return;
+        }
+
         var m = Resolve(null, result, allowVoidForBool: before && returnsValue);
         patcher.Inject(m, hook, before, returnsValue, Patcher.ArgMode.Dictionary, hasSelf: true);
     }
@@ -171,6 +198,13 @@ public sealed class MethodSelector<T> where T : class
         var argTypes = returnsValue ? ga.Skip(2).Take(ga.Length - 3).ToArray() : ga.Skip(1).ToArray();
         var result = returnsValue ? ga[1] : null;
 
+        if (patcher.IsExternalBackend)
+        {
+            var extMode = argTypes.Length == 0 ? HookArgMode.None : byRef ? HookArgMode.ByRef : HookArgMode.ByValue;
+            RegisterExternalHook(hook, before, returnsValue, extMode, hasSelf: true, argTypes, result, allowVoidForBool: false);
+            return;
+        }
+
         var m = Resolve(argTypes, result);
         var mode = argTypes.Length == 0 ? Patcher.ArgMode.None : byRef ? Patcher.ArgMode.ByRef : Patcher.ArgMode.ByValue;
         if (mode != Patcher.ArgMode.None
@@ -178,6 +212,31 @@ public sealed class MethodSelector<T> where T : class
             throw new InvalidOperationException($"Your hook's argument types don't match {Sig(m)}.");
 
         patcher.Inject(m, hook, before, returnsValue, mode, hasSelf: true);
+    }
+
+    void RegisterExternalHook(
+        Delegate hook,
+        bool isBefore,
+        bool returnsValue,
+        HookArgMode argMode,
+        bool hasSelf,
+        Type[]? hookArgTypes,
+        Type? hookReturnType,
+        bool allowVoidForBool)
+    {
+        patcher.ExternalBackend.AddHook(new HookRegistration(name, hook)
+        {
+            TargetClrType = backendType,
+            TargetTypeName = backendTypeName,
+            ExplicitArgTypeNames = args,
+            HookArgTypes = hookArgTypes,
+            HookReturnType = hookReturnType,
+            AllowVoidForBool = allowVoidForBool,
+            IsBefore = isBefore,
+            ReturnsValue = returnsValue,
+            ArgMode = argMode,
+            HasSelf = hasSelf,
+        });
     }
 
     // ----- literal edits inside the method -----
@@ -289,6 +348,9 @@ public sealed class MethodSelector<T> where T : class
     int Patch(Func<Patcher.CodeBody, Instruction, bool> match, Action<Instruction> apply, Occurrence which, int[]? positions,
               string what, string kind, Func<Patcher.CodeBody, Instruction, string?> describe)
     {
+        if (patcher.IsExternalBackend)
+            throw new NotSupportedException("Literal edits (SetStringInMethod, etc.) on IL2CPP are planned for Milestone 3.");
+
         positions ??= Array.Empty<int>();
         CheckOccurrence(which, positions);
         var method = Resolve(null, null);
@@ -306,7 +368,7 @@ public sealed class MethodSelector<T> where T : class
                 // say what IS there: e.g. an interpolated string is stored in pieces ("Hello ", "!") or as a template ("Hello {0}!")
                 var present = bodies.SelectMany(b => b.Method.Body.Instructions.Select(i => describe(b, i)))
                                     .Where(s => s != null).Distinct().Take(30).ToList();
-                throw new InvalidOperationException($"{what} not found in {type.Name}.{name}. " +
+                throw new InvalidOperationException($"{what} not found in {type!.Name}.{name}. " +
                     (present.Count == 0 ? $"It has no {kind}." : $"Its {kind}: {string.Join(", ", present)}"));
             }
 
@@ -316,7 +378,7 @@ public sealed class MethodSelector<T> where T : class
                 Occurrence.Last => new List<Instruction> { found[found.Count - 1] },
                 Occurrence.Specific => positions.Select(p => p <= found.Count ? found[p - 1]
                     : throw new ArgumentOutOfRangeException(nameof(positions),
-                        $"You asked for match #{p} of {what}, but {type.Name}.{name} only has {found.Count}.")).ToList(),
+                        $"You asked for match #{p} of {what}, but {type!.Name}.{name} only has {found.Count}.")).ToList(),
                 _ => found
             };
             foreach (var ins in chosen) apply(ins);

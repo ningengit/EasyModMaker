@@ -13,6 +13,9 @@ namespace PlainAndEasyInjector;
 /// into an int field (with a clear error if it doesn't fit), and CallMethod("Secret", 1) finds Secret(long).
 public static class MemberAccess
 {
+    /// <summary>Optional external runtime backend (used on Android IL2CPP).</summary>
+    public static IMemberAccessBackend? Backend { get; set; }
+
     const BindingFlags All = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public
                            | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
     static readonly ConcurrentDictionary<(Type, string), MemberInfo> cache = new();
@@ -81,28 +84,47 @@ public static class MemberAccess
 
     public static V GetMember<V>(this object obj, string name)
     {
-        var (type, inst) = ResolveTarget(obj, name);
+        if (obj != null && Backend != null && Backend.TryGetMember(obj, name, out var extVal))
+            return As<V>(extVal, $"Member '{name}'");
+        var (type, inst) = ResolveTarget(obj!, name);
         return As<V>(Read(Find(type, name), inst), $"Member '{name}'");
     }
 
     public static void SetMember(this object obj, string name, object? value)
     {
-        var (type, inst) = ResolveTarget(obj, name);
+        if (obj != null && Backend != null && Backend.TrySetMember(obj, name, value))
+            return;
+        var (type, inst) = ResolveTarget(obj!, name);
         Write(Find(type, name), inst, value);
     }
 
-    public static V GetStatic<V>(this Type type, string name) => As<V>(Read(Find(type, name), null), $"Member '{name}'");
-    public static void SetStatic(this Type type, string name, object? value) => Write(Find(type, name), null, value);
+    public static V GetStatic<V>(this Type type, string name)
+    {
+        if (Backend != null && Backend.TryGetStatic(type, name, out var extVal))
+            return As<V>(extVal, $"Member '{name}'");
+        return As<V>(Read(Find(type, name), null), $"Member '{name}'");
+    }
+
+    public static void SetStatic(this Type type, string name, object? value)
+    {
+        if (Backend != null && Backend.TrySetStatic(type, name, value))
+            return;
+        Write(Find(type, name), null, value);
+    }
 
     public static V CallMethod<V>(this object obj, string name, params object?[] args)
     {
-        var (type, inst) = ResolveTarget(obj, name);
+        if (obj != null && Backend != null && Backend.TryCallMethod(obj, name, args, out var extRes))
+            return As<V>(extRes, $"The result of '{name}'");
+        var (type, inst) = ResolveTarget(obj!, name);
         return As<V>(Invoke(type, inst, name, args), $"The result of '{name}'");
     }
 
     public static void CallMethod(this object obj, string name, params object?[] args)
     {
-        var (type, inst) = ResolveTarget(obj, name);
+        if (obj != null && Backend != null && Backend.TryCallMethod(obj, name, args, out _))
+            return;
+        var (type, inst) = ResolveTarget(obj!, name);
         Invoke(type, inst, name, args);
     }
 

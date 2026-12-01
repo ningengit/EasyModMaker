@@ -140,6 +140,13 @@ public static class PaeLog
     internal static Action<LogLevel, string>? ToUnity;
     [ThreadStatic] static bool writingFromUnity;
 
+    /// <summary>Routes <see cref="ModLogger"/> and <see cref="PaeLog"/> messages to a host runtime log sink.</summary>
+    public static void SetExternalSink(Action<LogLevel, string>? sink) => ToUnity = sink;
+
+    /// <summary>Configures external logging and flushes any early buffered messages.</summary>
+    public static void ConfigureExternal(string? logFile, LogLevel diskLevels = LogLevel.All)
+        => Configure(logFile, append: false, diskLevels, console: false, LogLevel.None, unityToDisk: false);
+
     internal static void Configure(string? logFile, bool append, LogLevel disk, bool console, LogLevel consoleLevels, bool unityToDisk)
     {
         lock (gate)
