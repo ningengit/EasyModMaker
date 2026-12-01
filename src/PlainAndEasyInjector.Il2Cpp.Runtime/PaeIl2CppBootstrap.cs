@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using System.Text.Json;
@@ -12,52 +13,16 @@ public static class PaeIl2CppBootstrap
     static readonly List<object> PinnedObjects = new();
     static readonly Dictionary<string, Assembly> LoadedModAssemblies = new(StringComparer.OrdinalIgnoreCase);
 
+    [UnmanagedCallersOnly]
+    public static int InitializeNative(IntPtr ctxPtr) => Initialize(ctxPtr);
+
     public static unsafe int Initialize(IntPtr ctxPtr)
     {
         try
         {
             var bridge = new NativeBridge((PaeNativeBridgeContext*)ctxPtr);
-            ConfigureLogging(bridge.PaeDir);
-            PaeAndroidLog.Info($"Managed CoreCLR booted: {RuntimeInformation.FrameworkDescription}, base=0x{bridge.LibIl2CppBase:X}");
-
-            var manifestPath = Path.Combine(bridge.PaeDir, "hooks.json");
-            if (!File.Exists(manifestPath))
-            {
-                PaeAndroidLog.Warn($"No hooks.json found at '{manifestPath}'.");
-                return 0;
-            }
-
-            var manifest = JsonSerializer.Deserialize<HookManifest>(File.ReadAllText(manifestPath))
-                ?? throw new InvalidDataException("hooks.json deserialized to null.");
-
-            if (bridge.LibIl2CppHandle == IntPtr.Zero || bridge.LibIl2CppBase == IntPtr.Zero)
-            {
-                PaeAndroidLog.Error("Native bridge did not provide libil2cpp.so handle/base.");
-                return -2;
-            }
-
-            PreloadStubAssemblies(bridge.PaeDir);
             InstallAssemblyResolver(bridge.PaeDir);
-
-            var il2cpp = new Il2CppApi(bridge.LibIl2CppHandle);
-            il2cpp.EnsureThreadAttached();
-            MemberAccess.Backend = new Il2CppMemberAccessBackend(il2cpp);
-
-            var groups = GroupTargets(manifest.Hooks, manifest.StringSlotOverrides);
-            int installedSlots = 0;
-
-            foreach (var group in groups)
-            {
-                if (InstallHookSlot(bridge, il2cpp, group))
-                    installedSlots++;
-            }
-
-            PaeAndroidLog.Info(
-                $"Installed {manifest.Hooks.Count} IL2CPP hook(s) and {manifest.StringSlotOverrides.Count} string slot override(s) " +
-                $"across {installedSlots}/{groups.Count} target(s).");
-
-            RunStartupHooks(bridge.PaeDir, manifest.StartupHooks);
-            return 0;
+            return InitializeWithResolver(bridge);
         }
         catch (Exception ex)
         {
@@ -66,6 +31,52 @@ public static class PaeIl2CppBootstrap
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int InitializeWithResolver(NativeBridge bridge)
+    {
+        ConfigureLogging(bridge.PaeDir);
+        PaeAndroidLog.Info($"Managed CoreCLR booted: {RuntimeInformation.FrameworkDescription}, base=0x{bridge.LibIl2CppBase:X}");
+
+        var manifestPath = Path.Combine(bridge.PaeDir, "hooks.json");
+        if (!File.Exists(manifestPath))
+        {
+            PaeAndroidLog.Warn($"No hooks.json found at '{manifestPath}'.");
+            return 0;
+        }
+
+        var manifest = JsonSerializer.Deserialize<HookManifest>(File.ReadAllText(manifestPath))
+            ?? throw new InvalidDataException("hooks.json deserialized to null.");
+
+        if (bridge.LibIl2CppHandle == IntPtr.Zero || bridge.LibIl2CppBase == IntPtr.Zero)
+        {
+            PaeAndroidLog.Error("Native bridge did not provide IL2CPP library handle/base.");
+            return -2;
+        }
+
+        PreloadStubAssemblies(bridge.PaeDir);
+
+        var il2cpp = new Il2CppApi(bridge.LibIl2CppHandle);
+        il2cpp.EnsureThreadAttached();
+        MemberAccess.Backend = new Il2CppMemberAccessBackend(il2cpp);
+
+        var groups = GroupTargets(manifest.Hooks, manifest.StringSlotOverrides);
+        int installedSlots = 0;
+
+        foreach (var group in groups)
+        {
+            if (InstallHookSlot(bridge, il2cpp, group))
+                installedSlots++;
+        }
+
+        PaeAndroidLog.Info(
+            $"Installed {manifest.Hooks.Count} IL2CPP hook(s) and {manifest.StringSlotOverrides.Count} string slot override(s) " +
+            $"across {installedSlots}/{groups.Count} target(s).");
+
+        RunStartupHooks(bridge.PaeDir, manifest.StartupHooks);
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
     static void ConfigureLogging(string paeDir)
     {
         PaeLog.SetExternalSink((level, text) =>
@@ -85,19 +96,44 @@ public static class PaeIl2CppBootstrap
         }
     }
 
+    static AssemblyLoadContext HostAlc =>
+        AssemblyLoadContext.GetLoadContext(typeof(PaeIl2CppBootstrap).Assembly) ?? AssemblyLoadContext.Default;
+
     static void InstallAssemblyResolver(string paeDir)
     {
-        AssemblyLoadContext.Default.Resolving += (ctx, name) =>
+        var hostAlc = HostAlc;
+        Assembly? Resolve(AssemblyLoadContext ctx, AssemblyName name)
         {
+            if (string.Equals(name.Name, "PlainAndEasyInjector.Il2Cpp.Runtime", StringComparison.OrdinalIgnoreCase))
+                return typeof(PaeIl2CppBootstrap).Assembly;
+
+            foreach (var loaded in hostAlc.Assemblies)
+            {
+                if (string.Equals(loaded.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase))
+                    return loaded;
+            }
+            if (hostAlc != AssemblyLoadContext.Default)
+            {
+                foreach (var loaded in AssemblyLoadContext.Default.Assemblies)
+                {
+                    if (string.Equals(loaded.GetName().Name, name.Name, StringComparison.OrdinalIgnoreCase))
+                        return loaded;
+                }
+            }
+
             string fileName = name.Name + ".dll";
             foreach (string dir in new[] { Path.Combine(paeDir, "mods"), Path.Combine(paeDir, "stubs"), paeDir, Path.Combine(paeDir, "bcl") })
             {
                 string candidate = Path.Combine(dir, fileName);
                 if (File.Exists(candidate))
-                    return ctx.LoadFromAssemblyPath(candidate);
+                    return hostAlc.LoadFromAssemblyPath(candidate);
             }
             return null;
-        };
+        }
+
+        hostAlc.Resolving += Resolve;
+        if (hostAlc != AssemblyLoadContext.Default)
+            AssemblyLoadContext.Default.Resolving += Resolve;
     }
 
     static void PreloadStubAssemblies(string paeDir)
@@ -105,11 +141,12 @@ public static class PaeIl2CppBootstrap
         string stubsDir = Path.Combine(paeDir, "stubs");
         if (!Directory.Exists(stubsDir)) return;
 
+        var hostAlc = HostAlc;
         foreach (string dll in Directory.EnumerateFiles(stubsDir, "*.dll", SearchOption.TopDirectoryOnly))
         {
             try
             {
-                AssemblyLoadContext.Default.LoadFromAssemblyPath(dll);
+                hostAlc.LoadFromAssemblyPath(dll);
             }
             catch (Exception ex)
             {
@@ -321,7 +358,7 @@ public static class PaeIl2CppBootstrap
         if (!File.Exists(modPath))
             throw new FileNotFoundException($"Mod assembly not found at '{modPath}'.", modPath);
 
-        var loaded = AssemblyLoadContext.Default.LoadFromAssemblyPath(modPath);
+        var loaded = HostAlc.LoadFromAssemblyPath(modPath);
         LoadedModAssemblies[modFile] = loaded;
         return loaded;
     }

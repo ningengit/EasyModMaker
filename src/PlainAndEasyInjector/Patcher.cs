@@ -73,7 +73,10 @@ public sealed partial class Patcher : IDisposable
     static IPatcherBackend? TryOpenBackend(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
-        bool isContainerOrDir = Directory.Exists(path) || path.EndsWith(".apk", StringComparison.OrdinalIgnoreCase);
+        bool isContainerOrDir = Directory.Exists(path)
+            || path.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(path).Equals("GameAssembly.dll", StringComparison.OrdinalIgnoreCase)
+            || Path.GetFileName(path).Equals("GameAssembly.so", StringComparison.OrdinalIgnoreCase);
         if (!isContainerOrDir) return null;
 
         lock (BackendLock)

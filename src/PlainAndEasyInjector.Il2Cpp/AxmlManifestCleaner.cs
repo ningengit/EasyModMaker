@@ -21,6 +21,69 @@ internal static class AxmlManifestCleaner
     const uint AttrRequiredSplitTypes = 0x0101064e; // android:requiredSplitTypes
     const uint AttrSplitTypes = 0x0101064f;         // android:splitTypes
 
+    public static string? TryReadPackageName(ReadOnlySpan<byte> axml)
+    {
+        if (axml.Length < 8 || BinaryPrimitives.ReadUInt16LittleEndian(axml) != ChunkXmlFile)
+            return null;
+
+        ushort fileHdrSize = BinaryPrimitives.ReadUInt16LittleEndian(axml.Slice(2, 2));
+        uint declaredSize = BinaryPrimitives.ReadUInt32LittleEndian(axml.Slice(4, 4));
+        if (declaredSize > axml.Length || fileHdrSize < 8)
+            return null;
+
+        List<string> strings = new();
+        int pos = fileHdrSize;
+        while (pos + 8 <= declaredSize)
+        {
+            ushort ctype = BinaryPrimitives.ReadUInt16LittleEndian(axml.Slice(pos, 2));
+            ushort chdr = BinaryPrimitives.ReadUInt16LittleEndian(axml.Slice(pos + 2, 2));
+            uint csz = BinaryPrimitives.ReadUInt32LittleEndian(axml.Slice(pos + 4, 4));
+            if (csz < 8 || pos + csz > declaredSize)
+                return null;
+
+            var chunk = axml.Slice(pos, (int)csz);
+            if (ctype == ChunkStringPool)
+            {
+                strings = ReadStringPool(chunk, chdr);
+            }
+            else if (ctype == ChunkStartElement && chdr + 20 <= chunk.Length)
+            {
+                uint nameIdx = BinaryPrimitives.ReadUInt32LittleEndian(chunk.Slice(chdr + 4, 4));
+                string elemName = nameIdx < strings.Count ? strings[(int)nameIdx] : "";
+                if (elemName == "manifest")
+                {
+                    ushort attrStart = BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(chdr + 8, 2));
+                    ushort attrSize = BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(chdr + 10, 2));
+                    ushort attrCount = BinaryPrimitives.ReadUInt16LittleEndian(chunk.Slice(chdr + 12, 2));
+                    int attrTableOffset = chdr + attrStart;
+                    if (attrTableOffset + attrCount * attrSize > chunk.Length)
+                        return null;
+
+                    for (int i = 0; i < attrCount; i++)
+                    {
+                        int off = attrTableOffset + i * attrSize;
+                        uint attrNameIdx = BinaryPrimitives.ReadUInt32LittleEndian(chunk.Slice(off + 4, 4));
+                        string attrName = attrNameIdx < strings.Count ? strings[(int)attrNameIdx] : "";
+                        if (attrName != "package") continue;
+
+                        int rawValIdx = BinaryPrimitives.ReadInt32LittleEndian(chunk.Slice(off + 8, 4));
+                        byte dataType = chunk[off + 15];
+                        int dataVal = BinaryPrimitives.ReadInt32LittleEndian(chunk.Slice(off + 16, 4));
+                        if (rawValIdx >= 0 && rawValIdx < strings.Count)
+                            return strings[rawValIdx];
+                        if (dataType == 3 && dataVal >= 0 && dataVal < strings.Count)
+                            return strings[dataVal];
+                        return null;
+                    }
+                    return null;
+                }
+            }
+
+            pos += (int)csz;
+        }
+        return null;
+    }
+
     public static byte[] CleanSplitRequirements(byte[] axml)
     {
         if (axml.Length < 8 || BinaryPrimitives.ReadUInt16LittleEndian(axml) != ChunkXmlFile)

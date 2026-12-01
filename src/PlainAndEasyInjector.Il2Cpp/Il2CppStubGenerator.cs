@@ -30,7 +30,14 @@ public static class Il2CppStubGenerator
         string outputDir,
         IReadOnlySet<string>? assemblyFilter = null)
     {
-        using var ws = Il2CppWorkspace.Load(inputApkOrDir, new DiagnosticCollector());
+        if (WindowsIl2CppLocator.TryLocate(inputApkOrDir, out var winPaths))
+        {
+            using var winWs = Il2CppWorkspace.Load(winPaths.GameDir, new DiagnosticCollector());
+            return GenerateStubs(winWs, outputDir, assemblyFilter);
+        }
+
+        using var inputWs = ApkInputWorkspace.Open(inputApkOrDir);
+        using var ws = Il2CppWorkspace.Load(inputWs.ExtractedDir, new DiagnosticCollector());
         return GenerateStubs(ws, outputDir, assemblyFilter);
     }
 
