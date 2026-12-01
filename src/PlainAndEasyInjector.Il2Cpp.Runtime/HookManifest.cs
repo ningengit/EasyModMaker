@@ -38,6 +38,27 @@ public sealed class HookManifest
     public int Version { get; set; } = 2;
     public List<HookEntry> Hooks { get; set; } = new();
     public List<StartupHookEntry> StartupHooks { get; set; } = new();
+    public List<StringSlotOverrideEntry> StringSlotOverrides { get; set; } = new();
+}
+
+public sealed class StringSlotOverrideEntry
+{
+    public string Assembly { get; set; } = "";
+    public string Namespace { get; set; } = "";
+    public string TypeName { get; set; } = "";
+    public string MethodName { get; set; } = "";
+    public uint MethodToken { get; set; }
+    public int ParamCount { get; set; }
+    public List<ParamSpec> Parameters { get; set; } = new();
+    public string ReturnType { get; set; } = "System.Void";
+    public Il2CppAbiKind ReturnKind { get; set; } = Il2CppAbiKind.Void;
+    public bool IsStatic { get; set; }
+    public ulong MethodRva { get; set; }
+    public bool IsFolded { get; set; }
+    public ulong SlotRva { get; set; }
+    public int StringLiteralIndex { get; set; }
+    public string OriginalText { get; set; } = "";
+    public string ReplacementText { get; set; } = "";
 }
 
 public sealed class StartupHookEntry

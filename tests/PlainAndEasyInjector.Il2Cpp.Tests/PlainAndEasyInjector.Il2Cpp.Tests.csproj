@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PlainAndEasyInjector\PlainAndEasyInjector.csproj" />
+    <ProjectReference Include="..\..\src\PlainAndEasyInjector.Il2Cpp\PlainAndEasyInjector.Il2Cpp.csproj" />
     <ProjectReference Include="..\..\src\PlainAndEasyInjector.Il2Cpp.Runtime\PlainAndEasyInjector.Il2Cpp.Runtime.csproj" />
   </ItemGroup>
 

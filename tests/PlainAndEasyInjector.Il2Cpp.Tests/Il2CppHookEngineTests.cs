@@ -277,6 +277,128 @@ public unsafe class Il2CppHookEngineTests
         }
     }
 
+    [Fact]
+    public void DynamicTrampoline_StringSlotGuard_SwapsInsideCallAndRestoresAfter()
+    {
+        IntPtr* slotCell = (IntPtr*)Marshal.AllocHGlobal(IntPtr.Size);
+        IntPtr originalToken = new IntPtr(unchecked((nint)0xA0000001));
+        IntPtr replacementStr = new IntPtr(0x1234_5670);
+        *slotCell = originalToken;
+
+        try
+        {
+            var observedInTarget = new List<IntPtr>();
+            OrigAddFn orig = (self, a, b, mi) =>
+            {
+                observedInTarget.Add(*slotCell);
+                return a + b;
+            };
+
+            var hookEntry = new HookEntry
+            {
+                TypeName = "Worker",
+                MethodName = "Compute",
+                IsStatic = false,
+                ReturnType = "System.Int32",
+                ReturnKind = Il2CppAbiKind.I4,
+                ParamCount = 2,
+                Parameters =
+                [
+                    new ParamSpec { Name = "a", TypeName = "System.Int32", AbiKind = Il2CppAbiKind.I4, ElementKind = Il2CppAbiKind.I4 },
+                    new ParamSpec { Name = "b", TypeName = "System.Int32", AbiKind = Il2CppAbiKind.I4, ElementKind = Il2CppAbiKind.I4 },
+                ],
+                Kind = "After",
+                ArgMode = "None",
+                HasSelf = true,
+                ReturnsValue = true,
+                HookType = typeof(HookCallbacks).FullName!,
+                HookMethod = nameof(HookCallbacks.DoubleResult),
+            };
+
+            HookSlot slot = CreateSingleHookSlot(hookEntry, Marshal.GetFunctionPointerForDelegate(orig));
+            slot.SlotGuards.Add(new StringSlotGuard((IntPtr)slotCell, "Replaced", replacementStr));
+
+            Delegate detour = Il2CppHookEngine.BuildTrampolineDelegate(slot);
+            var fn = (delegate* unmanaged[Cdecl]<IntPtr, int, int, IntPtr, int>)Marshal.GetFunctionPointerForDelegate(detour);
+
+            // Non-target caller before hook still sees original metadata token.
+            Assert.Equal(originalToken, *slotCell);
+
+            // Target call sees replacement pointer, restores original afterward, and After hook doubles return.
+            int res = fn((IntPtr)0x100, 3, 4, (IntPtr)0x200);
+            Assert.Equal(14, res);
+            Assert.Single(observedInTarget);
+            Assert.Equal(replacementStr, observedInTarget[0]);
+            Assert.Equal(originalToken, *slotCell);
+
+            // Subsequent call with initialized string pointer in slot also swaps and restores cleanly.
+            IntPtr initializedOrigStr = new IntPtr(0x7777_8880);
+            *slotCell = initializedOrigStr;
+            observedInTarget.Clear();
+            res = fn((IntPtr)0x100, 5, 6, (IntPtr)0x200);
+            Assert.Equal(22, res);
+            Assert.Equal(replacementStr, observedInTarget[0]);
+            Assert.Equal(initializedOrigStr, *slotCell);
+
+            GC.KeepAlive(orig);
+            GC.KeepAlive(detour);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal((IntPtr)slotCell);
+        }
+    }
+
+    [Fact]
+    public void StringSlotGuard_Reentrancy_RestoresOnlyOnOuterExit()
+    {
+        IntPtr* slotCell = (IntPtr*)Marshal.AllocHGlobal(IntPtr.Size);
+        IntPtr initializedOrigStr = new IntPtr(0x5555_6660);
+        IntPtr replacementStr = new IntPtr(0x2222_3330);
+        *slotCell = initializedOrigStr;
+
+        try
+        {
+            delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, void> fn = null;
+            var inside = new List<IntPtr>();
+            OrigVoidFn orig = (self, depth, mi) =>
+            {
+                inside.Add(*slotCell);
+                if (depth > 0)
+                    fn(self, depth - 1, mi);
+                inside.Add(*slotCell);
+            };
+
+            var slot = Il2CppHookEngine.CreateSlot(
+                "Asm.dll", "", "Recurse", "Run",
+                isFolded: false, isStatic: false,
+                Il2CppAbiKind.Void, "System.Void",
+                [new ParamSpec { Name = "depth", TypeName = "System.Int32", AbiKind = Il2CppAbiKind.I4, ElementKind = Il2CppAbiKind.I4 }],
+                api: null,
+                expectedMethodInfo: IntPtr.Zero,
+                entries: Array.Empty<HookEntry>(),
+                _ => throw new InvalidOperationException(),
+                slotOverrides: null,
+                libIl2CppBase: IntPtr.Zero);
+            slot.OrigPtr = Marshal.GetFunctionPointerForDelegate(orig);
+            slot.SlotGuards.Add(new StringSlotGuard((IntPtr)slotCell, "Replaced", replacementStr));
+
+            Delegate detour = Il2CppHookEngine.BuildTrampolineDelegate(slot);
+            fn = (delegate* unmanaged[Cdecl]<IntPtr, int, IntPtr, void>)Marshal.GetFunctionPointerForDelegate(detour);
+
+            fn((IntPtr)0x100, 1, (IntPtr)0x200);
+            Assert.Equal([replacementStr, replacementStr, replacementStr, replacementStr], inside);
+            Assert.Equal(initializedOrigStr, *slotCell);
+
+            GC.KeepAlive(orig);
+            GC.KeepAlive(detour);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal((IntPtr)slotCell);
+        }
+    }
+
     static HookSlot CreateSingleHookSlot(HookEntry entry, IntPtr origPtr)
     {
         HookSlot slot = Il2CppHookEngine.CreateSlot(

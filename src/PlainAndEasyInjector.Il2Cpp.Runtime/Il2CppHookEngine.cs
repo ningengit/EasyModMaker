@@ -6,6 +6,58 @@ using System.Runtime.InteropServices;
 
 namespace PlainAndEasyInjector.Il2Cpp.Runtime;
 
+internal sealed unsafe class StringSlotGuard
+{
+    readonly object _sync = new();
+    int _activeDepth;
+    IntPtr _savedOriginal;
+    IntPtr _replacementPtr;
+
+    public IntPtr SlotAddress { get; }
+    public string ReplacementText { get; }
+
+    public StringSlotGuard(IntPtr slotAddress, string replacementText, IntPtr replacementPtr = default)
+    {
+        SlotAddress = slotAddress;
+        ReplacementText = replacementText;
+        _replacementPtr = replacementPtr;
+    }
+
+    public void Enter(Il2CppApi? api)
+    {
+        if (SlotAddress == IntPtr.Zero) return;
+        lock (_sync)
+        {
+            if (_replacementPtr == IntPtr.Zero && api != null)
+                _replacementPtr = api.NewRootedString(ReplacementText);
+            if (_replacementPtr == IntPtr.Zero)
+                return;
+
+            if (_activeDepth == 0)
+            {
+                _savedOriginal = Volatile.Read(ref *(IntPtr*)SlotAddress);
+                Volatile.Write(ref *(IntPtr*)SlotAddress, _replacementPtr);
+            }
+            _activeDepth++;
+        }
+    }
+
+    public void Exit()
+    {
+        if (SlotAddress == IntPtr.Zero) return;
+        lock (_sync)
+        {
+            if (_activeDepth <= 0) return;
+            _activeDepth--;
+            if (_activeDepth == 0)
+            {
+                Volatile.Write(ref *(IntPtr*)SlotAddress, _savedOriginal);
+                _savedOriginal = IntPtr.Zero;
+            }
+        }
+    }
+}
+
 internal sealed unsafe class HookSlot
 {
     public IntPtr OrigPtr;
@@ -19,10 +71,12 @@ internal sealed unsafe class HookSlot
     public readonly Il2CppApi? Api;
     public readonly List<BoundHook> BeforeHooks = new();
     public readonly List<BoundHook> AfterHooks = new();
+    public readonly List<StringSlotGuard> SlotGuards = new();
     public readonly string TargetDisplayName;
 
     public bool HasBeforeHooks => BeforeHooks.Count > 0;
     public bool HasAfterHooks => AfterHooks.Count > 0;
+    public bool HasSlotGuards => SlotGuards.Count > 0;
 
     public HookSlot(
         string targetDisplayName,
@@ -86,6 +140,18 @@ internal sealed unsafe class HookSlot
                 PaeAndroidLog.Error($"Exception in After hook for {TargetDisplayName}: {ex}");
             }
         }
+    }
+
+    public void EnterSlotGuards()
+    {
+        for (int i = 0; i < SlotGuards.Count; i++)
+            SlotGuards[i].Enter(Api);
+    }
+
+    public void ExitSlotGuards()
+    {
+        for (int i = SlotGuards.Count - 1; i >= 0; i--)
+            SlotGuards[i].Exit();
     }
 
     void _apiThreadEnsure() => Api?.EnsureThreadAttached();
@@ -361,6 +427,8 @@ internal static unsafe class Il2CppHookEngine
     static readonly FieldInfo ExpectedMethodInfoField = typeof(HookSlot).GetField(nameof(HookSlot.ExpectedMethodInfo))!;
     static readonly MethodInfo DispatchBeforeMethod = typeof(HookSlot).GetMethod(nameof(HookSlot.DispatchBefore))!;
     static readonly MethodInfo DispatchAfterMethod = typeof(HookSlot).GetMethod(nameof(HookSlot.DispatchAfter))!;
+    static readonly MethodInfo EnterSlotGuardsMethod = typeof(HookSlot).GetMethod(nameof(HookSlot.EnterSlotGuards))!;
+    static readonly MethodInfo ExitSlotGuardsMethod = typeof(HookSlot).GetMethod(nameof(HookSlot.ExitSlotGuards))!;
     static readonly FieldInfo IntPtrZeroField = typeof(IntPtr).GetField(nameof(IntPtr.Zero))!;
 
     public static HookSlot CreateSlot(
@@ -369,26 +437,47 @@ internal static unsafe class Il2CppHookEngine
         IntPtr expectedMethodInfo,
         List<HookEntry> entries,
         Func<HookEntry, (MethodInfo Method, object? Singleton)> hookResolver)
+        => CreateSlot(
+            first.Assembly, first.Namespace, first.TypeName, first.MethodName,
+            first.IsFolded, first.IsStatic, first.ReturnKind, first.ReturnType,
+            first.Parameters, api, expectedMethodInfo, entries, hookResolver, null, IntPtr.Zero);
+
+    public static HookSlot CreateSlot(
+        string assembly,
+        string ns,
+        string typeName,
+        string methodName,
+        bool isFolded,
+        bool isStatic,
+        Il2CppAbiKind returnKind,
+        string returnType,
+        List<ParamSpec> parameters,
+        Il2CppApi? api,
+        IntPtr expectedMethodInfo,
+        IReadOnlyList<HookEntry> entries,
+        Func<HookEntry, (MethodInfo Method, object? Singleton)> hookResolver,
+        IReadOnlyList<StringSlotOverrideEntry>? slotOverrides,
+        IntPtr libIl2CppBase)
     {
         Type? targetClrType = ResolveClrType(
-            string.IsNullOrEmpty(first.Namespace) ? first.TypeName : $"{first.Namespace}.{first.TypeName}",
+            string.IsNullOrEmpty(ns) ? typeName : $"{ns}.{typeName}",
             Il2CppAbiKind.Object,
-            first.Assembly);
-        Type managedReturnType = ResolveClrType(first.ReturnType, first.ReturnKind) ?? typeof(void);
+            assembly);
+        Type managedReturnType = ResolveClrType(returnType, returnKind) ?? typeof(void);
 
-        string display = string.IsNullOrEmpty(first.Namespace)
-            ? $"{first.TypeName}.{first.MethodName}"
-            : $"{first.Namespace}.{first.TypeName}.{first.MethodName}";
+        string display = string.IsNullOrEmpty(ns)
+            ? $"{typeName}.{methodName}"
+            : $"{ns}.{typeName}.{methodName}";
 
         var slot = new HookSlot(
             display,
             api,
             expectedMethodInfo,
-            first.IsFolded,
-            first.IsStatic,
-            first.ReturnKind,
+            isFolded,
+            isStatic,
+            returnKind,
             managedReturnType,
-            first.Parameters.ToArray(),
+            parameters.ToArray(),
             targetClrType);
 
         foreach (var entry in entries)
@@ -399,6 +488,16 @@ internal static unsafe class Il2CppHookEngine
                 slot.BeforeHooks.Add(bound);
             else
                 slot.AfterHooks.Add(bound);
+        }
+
+        if (slotOverrides != null)
+        {
+            foreach (var ov in slotOverrides)
+            {
+                IntPtr slotAddr = (IntPtr)((nint)libIl2CppBase + (nint)ov.SlotRva);
+                IntPtr rooted = api != null ? api.NewRootedString(ov.ReplacementText) : IntPtr.Zero;
+                slot.SlotGuards.Add(new StringSlotGuard(slotAddr, ov.ReplacementText, rooted));
+            }
         }
 
         return slot;
@@ -514,6 +613,15 @@ internal static unsafe class Il2CppHookEngine
             }
         }
 
+        LocalBuilder? retLoc = nativeRet == typeof(void) ? null : il.DeclareLocal(nativeRet);
+
+        if (slot.HasSlotGuards)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, EnterSlotGuardsMethod);
+            il.BeginExceptionBlock();
+        }
+
         if (!slot.IsStatic)
             il.Emit(OpCodes.Ldarg_1);
         for (int i = 0; i < paramCount; i++)
@@ -523,9 +631,16 @@ internal static unsafe class Il2CppHookEngine
         il.Emit(OpCodes.Ldfld, OrigPtrField);
         il.EmitCalli(OpCodes.Calli, CallingConvention.Cdecl, nativeRet, callParamArray);
 
-        LocalBuilder? retLoc = nativeRet == typeof(void) ? null : il.DeclareLocal(nativeRet);
         if (retLoc != null)
             il.Emit(OpCodes.Stloc, retLoc);
+
+        if (slot.HasSlotGuards)
+        {
+            il.BeginFinallyBlock();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, ExitSlotGuardsMethod);
+            il.EndExceptionBlock();
+        }
 
         if (slot.HasAfterHooks)
         {

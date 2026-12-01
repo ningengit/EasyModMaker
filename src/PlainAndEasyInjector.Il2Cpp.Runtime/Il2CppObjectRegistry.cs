@@ -49,6 +49,9 @@ internal static class Il2CppObjectRegistry
                 targetType = runtimeType;
         }
 
+        if (targetType == typeof(string) && api != null)
+            return api.ReadString(ptr);
+
         object instance = targetType != null
             ? RuntimeHelpers.GetUninitializedObject(targetType)
             : new Il2CppObjectProxy();

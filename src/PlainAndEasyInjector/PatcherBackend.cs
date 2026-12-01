@@ -32,10 +32,33 @@ public sealed class HookRegistration
     public bool HasSelf { get; set; }
 }
 
+/// <summary>Describes a method-scoped string literal replacement registered through <see cref="Patcher"/> for an external backend.</summary>
+public sealed class StringLiteralPatchRegistration
+{
+    public StringLiteralPatchRegistration(string methodName, string from, string to, Occurrence which, int[] positions)
+    {
+        MethodName = methodName;
+        From = from;
+        To = to;
+        Which = which;
+        Positions = positions;
+    }
+
+    public Type? TargetClrType { get; set; }
+    public string? TargetTypeName { get; set; }
+    public string MethodName { get; }
+    public string[]? ExplicitArgTypeNames { get; set; }
+    public string From { get; }
+    public string To { get; }
+    public Occurrence Which { get; }
+    public int[] Positions { get; }
+}
+
 /// <summary>Pluggable backend (e.g. Android IL2CPP) behind <see cref="Patcher"/>.</summary>
 public interface IPatcherBackend : IDisposable
 {
     void AddHook(HookRegistration request);
+    int SetStringInMethod(StringLiteralPatchRegistration request);
     void AddRunAtGameStart(Action hook, string? name);
     string? Save(string? outputDir, bool copyGameFiles);
 }

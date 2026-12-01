@@ -43,7 +43,7 @@ public static class PaeIl2CppBootstrap
             il2cpp.EnsureThreadAttached();
             MemberAccess.Backend = new Il2CppMemberAccessBackend(il2cpp);
 
-            var groups = GroupHooksByTarget(manifest.Hooks);
+            var groups = GroupTargets(manifest.Hooks, manifest.StringSlotOverrides);
             int installedSlots = 0;
 
             foreach (var group in groups)
@@ -52,7 +52,9 @@ public static class PaeIl2CppBootstrap
                     installedSlots++;
             }
 
-            PaeAndroidLog.Info($"Installed {manifest.Hooks.Count} IL2CPP hook(s) across {installedSlots}/{groups.Count} target(s).");
+            PaeAndroidLog.Info(
+                $"Installed {manifest.Hooks.Count} IL2CPP hook(s) and {manifest.StringSlotOverrides.Count} string slot override(s) " +
+                $"across {installedSlots}/{groups.Count} target(s).");
 
             RunStartupHooks(bridge.PaeDir, manifest.StartupHooks);
             return 0;
@@ -116,34 +118,92 @@ public static class PaeIl2CppBootstrap
         }
     }
 
-    static List<List<HookEntry>> GroupHooksByTarget(List<HookEntry> hooks)
+    sealed class TargetSlotGroup
     {
-        var result = new List<List<HookEntry>>();
-        var byKey = new Dictionary<(ulong Rva, uint Token, string Assembly, string Namespace, string TypeName, string MethodName, int ParamCount), List<HookEntry>>();
+        public string Assembly { get; init; } = "";
+        public string Namespace { get; init; } = "";
+        public string TypeName { get; init; } = "";
+        public string MethodName { get; init; } = "";
+        public uint MethodToken { get; init; }
+        public int ParamCount { get; init; }
+        public List<ParamSpec> Parameters { get; init; } = new();
+        public string ReturnType { get; init; } = "System.Void";
+        public Il2CppAbiKind ReturnKind { get; init; }
+        public bool IsStatic { get; init; }
+        public ulong Rva { get; init; }
+        public bool IsFolded { get; init; }
+        public List<HookEntry> Hooks { get; } = new();
+        public List<StringSlotOverrideEntry> SlotOverrides { get; } = new();
+    }
+
+    static List<TargetSlotGroup> GroupTargets(List<HookEntry> hooks, List<StringSlotOverrideEntry> overrides)
+    {
+        var result = new List<TargetSlotGroup>();
+        var byKey = new Dictionary<(ulong Rva, uint Token, string Assembly, string Namespace, string TypeName, string MethodName, int ParamCount), TargetSlotGroup>();
 
         foreach (var h in hooks)
         {
             var key = (h.Rva, h.MethodToken, h.Assembly, h.Namespace, h.TypeName, h.MethodName, h.ParamCount);
-            if (!byKey.TryGetValue(key, out var list))
+            if (!byKey.TryGetValue(key, out var group))
             {
-                list = new List<HookEntry>();
-                byKey[key] = list;
-                result.Add(list);
+                group = new TargetSlotGroup
+                {
+                    Assembly = h.Assembly,
+                    Namespace = h.Namespace,
+                    TypeName = h.TypeName,
+                    MethodName = h.MethodName,
+                    MethodToken = h.MethodToken,
+                    ParamCount = h.ParamCount,
+                    Parameters = h.Parameters,
+                    ReturnType = h.ReturnType,
+                    ReturnKind = h.ReturnKind,
+                    IsStatic = h.IsStatic,
+                    Rva = h.Rva,
+                    IsFolded = h.IsFolded,
+                };
+                byKey[key] = group;
+                result.Add(group);
             }
-            list.Add(h);
+            group.Hooks.Add(h);
         }
+
+        foreach (var ov in overrides)
+        {
+            var key = (ov.MethodRva, ov.MethodToken, ov.Assembly, ov.Namespace, ov.TypeName, ov.MethodName, ov.ParamCount);
+            if (!byKey.TryGetValue(key, out var group))
+            {
+                group = new TargetSlotGroup
+                {
+                    Assembly = ov.Assembly,
+                    Namespace = ov.Namespace,
+                    TypeName = ov.TypeName,
+                    MethodName = ov.MethodName,
+                    MethodToken = ov.MethodToken,
+                    ParamCount = ov.ParamCount,
+                    Parameters = ov.Parameters,
+                    ReturnType = ov.ReturnType,
+                    ReturnKind = ov.ReturnKind,
+                    IsStatic = ov.IsStatic,
+                    Rva = ov.MethodRva,
+                    IsFolded = ov.IsFolded,
+                };
+                byKey[key] = group;
+                result.Add(group);
+            }
+            group.SlotOverrides.Add(ov);
+        }
+
         return result;
     }
 
-    static bool InstallHookSlot(NativeBridge bridge, Il2CppApi il2cpp, List<HookEntry> entries)
+    static bool InstallHookSlot(NativeBridge bridge, Il2CppApi il2cpp, TargetSlotGroup group)
     {
-        HookEntry first = entries[0];
-        IntPtr targetAddr = (IntPtr)((nint)bridge.LibIl2CppBase + (nint)first.Rva);
-        IntPtr methodInfo = il2cpp.FindMethodInfo(first.Assembly, first.Namespace, first.TypeName, first.MethodName, first.ParamCount, first.MethodToken);
+        IntPtr targetAddr = (IntPtr)((nint)bridge.LibIl2CppBase + (nint)group.Rva);
+        IntPtr methodInfo = il2cpp.FindMethodInfo(group.Assembly, group.Namespace, group.TypeName, group.MethodName, group.ParamCount, group.MethodToken);
         IntPtr runtimePtr = Il2CppApi.ReadMethodPointer(methodInfo);
 
         PaeAndroidLog.Info(
-            $"Target {first.TypeName}.{first.MethodName}: rva=0x{first.Rva:X} targetAddr=0x{targetAddr:X} " +
+            $"Target {group.TypeName}.{group.MethodName}: rva=0x{group.Rva:X} targetAddr=0x{targetAddr:X} " +
             $"methodInfo=0x{methodInfo:X} *(methodInfo)=0x{runtimePtr:X} match={runtimePtr == targetAddr}");
 
         if (runtimePtr != IntPtr.Zero && runtimePtr != targetAddr)
@@ -152,11 +212,21 @@ public static class PaeIl2CppBootstrap
         }
 
         HookSlot slot = Il2CppHookEngine.CreateSlot(
-            first,
+            group.Assembly,
+            group.Namespace,
+            group.TypeName,
+            group.MethodName,
+            group.IsFolded,
+            group.IsStatic,
+            group.ReturnKind,
+            group.ReturnType,
+            group.Parameters,
             il2cpp,
             methodInfo,
-            entries,
-            entry => ResolveHookMethod(bridge.PaeDir, entry.HookAssembly, entry.HookType, entry.HookMethod, entry.HookMethodToken, entry.SingletonField));
+            group.Hooks,
+            entry => ResolveHookMethod(bridge.PaeDir, entry.HookAssembly, entry.HookType, entry.HookMethod, entry.HookMethodToken, entry.SingletonField),
+            group.SlotOverrides,
+            bridge.LibIl2CppBase);
 
         Delegate detour = Il2CppHookEngine.BuildTrampolineDelegate(slot);
         var gcHandle = GCHandle.Alloc(detour);
@@ -168,12 +238,12 @@ public static class PaeIl2CppBootstrap
         IntPtr stub = bridge.HookAddress(targetAddr, detourPtr, out IntPtr origPtr, out int errNo);
         if (stub == IntPtr.Zero)
         {
-            PaeAndroidLog.Error($"ShadowHook failed for {first.TypeName}.{first.MethodName}: errno={errNo}");
+            PaeAndroidLog.Error($"ShadowHook failed for {group.TypeName}.{group.MethodName}: errno={errNo}");
             return false;
         }
 
         slot.OrigPtr = origPtr;
-        PaeAndroidLog.Info($"Hooked {first.TypeName}.{first.MethodName} ({entries.Count} hook(s), stub=0x{stub:X}, orig=0x{origPtr:X})");
+        PaeAndroidLog.Info($"Hooked {group.TypeName}.{group.MethodName} ({group.Hooks.Count} hook(s), {group.SlotOverrides.Count} slot guard(s), stub=0x{stub:X}, orig=0x{origPtr:X})");
         return true;
     }
 
