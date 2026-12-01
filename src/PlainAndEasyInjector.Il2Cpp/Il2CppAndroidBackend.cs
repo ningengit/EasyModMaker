@@ -25,7 +25,7 @@ public static class Il2CppBackendRegistration
     }
 }
 
-/// <summary>Optional path overrides for Android IL2CPP packaging via <see cref="Patcher.Save"/>.</summary>
+/// <summary>Optional path and deployment overrides for Android IL2CPP packaging via <see cref="Patcher.Save"/> / <see cref="Patcher.Install"/>.</summary>
 public static class Il2CppAndroidOptions
 {
     public static string? NativeBuildDir { get; set; }
@@ -34,25 +34,22 @@ public static class Il2CppAndroidOptions
     public static string? RuntimeDllPath { get; set; }
     public static string? KeystorePath { get; set; }
     public static string? StubsDir { get; set; }
+    public static string? AdbPath { get; set; }
+    public static string? AdbDeviceSerial { get; set; }
+    public static string? InstallApkPath { get; set; }
 }
 
 internal sealed class Il2CppAndroidBackendFactory : IPatcherBackendFactory
 {
-    public bool CanOpen(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
-            return false;
-
-        string soPath = Path.Combine(path, "lib", "arm64-v8a", "libil2cpp.so");
-        string metaPath = Path.Combine(path, "assets", "bin", "Data", "Managed", "Metadata", "global-metadata.dat");
-        return File.Exists(soPath) && File.Exists(metaPath);
-    }
+    public bool CanOpen(string path) => ApkInputWorkspace.CanOpen(path);
 
     public IPatcherBackend Open(string path) => new Il2CppAndroidBackend(path);
 }
 
 internal sealed class Il2CppAndroidBackend : IPatcherBackend
 {
+    readonly ApkInputWorkspace _inputWorkspace;
+    readonly string _originalInputPath;
     readonly string _inputDir;
     readonly Il2CppWorkspace _ws;
     readonly HookManifest _manifest = new();
@@ -64,15 +61,27 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
     Dictionary<int, HashSet<int>>? _stringLiteralRefMap;
     Dictionary<int, int>? _literalSlotCounts;
 
-    public Il2CppAndroidBackend(string inputDir)
+    public Il2CppAndroidBackend(string inputPath)
     {
-        _inputDir = Path.GetFullPath(inputDir);
-        _ws = Il2CppWorkspace.Load(_inputDir, new DiagnosticCollector());
-        if (_ws.AddressMap is null)
-            throw new InvalidOperationException($"Failed to resolve IL2CPP AddressMap from '{_inputDir}'.");
+        _inputWorkspace = ApkInputWorkspace.Open(inputPath);
+        _originalInputPath = _inputWorkspace.OriginalPath;
+        _inputDir = _inputWorkspace.ExtractedDir;
 
-        _resolvingHandler = ResolveStubAssembly;
-        AssemblyLoadContext.Default.Resolving += _resolvingHandler;
+        try
+        {
+            _ws = Il2CppWorkspace.Load(_inputDir, new DiagnosticCollector());
+            if (_ws.AddressMap is null)
+                throw new InvalidOperationException($"Failed to resolve IL2CPP AddressMap from '{_originalInputPath}'.");
+
+            _resolvingHandler = ResolveStubAssembly;
+            AssemblyLoadContext.Default.Resolving += _resolvingHandler;
+        }
+        catch
+        {
+            _ws?.Dispose();
+            _inputWorkspace.Dispose();
+            throw;
+        }
     }
 
     Assembly? ResolveStubAssembly(AssemblyLoadContext ctx, AssemblyName name)
@@ -406,10 +415,31 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
         }
     }
 
+    public bool Install()
+    {
+        string? apkPath = Save(Il2CppAndroidOptions.InstallApkPath, copyGameFiles: false);
+        if (string.IsNullOrEmpty(apkPath))
+            return false;
+
+        string manifestPath = Path.Combine(_inputDir, "AndroidManifest.xml");
+        string? packageName = File.Exists(manifestPath)
+            ? AxmlManifestCleaner.TryReadPackageName(File.ReadAllBytes(manifestPath))
+            : null;
+
+        AdbDeployer.Deploy(
+            apkPath,
+            packageName,
+            metadataPatched: _metadataStringOverrides.Count > 0,
+            adbPath: Il2CppAndroidOptions.AdbPath,
+            deviceSerial: Il2CppAndroidOptions.AdbDeviceSerial);
+        return true;
+    }
+
     public void Dispose()
     {
         AssemblyLoadContext.Default.Resolving -= _resolvingHandler;
         _ws.Dispose();
+        _inputWorkspace.Dispose();
     }
 
     string ResolveOutputApkPath(string? outputDir)
@@ -417,8 +447,11 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
         if (!string.IsNullOrWhiteSpace(outputDir) && outputDir.EndsWith(".apk", StringComparison.OrdinalIgnoreCase))
             return Path.GetFullPath(outputDir);
 
-        string parent = Path.GetDirectoryName(_inputDir)!;
-        string name = Path.GetFileName(_inputDir);
+        string trimmed = _originalInputPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string parent = Path.GetDirectoryName(trimmed) ?? Environment.CurrentDirectory;
+        string name = _inputWorkspace.InputKind == "apk"
+            ? Path.GetFileNameWithoutExtension(trimmed)
+            : Path.GetFileName(trimmed);
         string dir = string.IsNullOrWhiteSpace(outputDir) ? parent : Path.GetFullPath(outputDir);
         return Path.Combine(dir, $"{name}_patched.apk");
     }

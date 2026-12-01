@@ -52,8 +52,8 @@ public static class AndroidApkPackager
 
     public static void Pack(AndroidPackOptions options)
     {
-        if (!Directory.Exists(options.InputDirectory))
-            throw new DirectoryNotFoundException($"Input directory not found: {options.InputDirectory}");
+        if (!Directory.Exists(options.InputDirectory) && !File.Exists(options.InputDirectory))
+            throw new FileNotFoundException($"Input APK or directory not found: {options.InputDirectory}", options.InputDirectory);
         if (!File.Exists(options.ShadowHookSoPath))
             throw new FileNotFoundException("ShadowHook library not found.", options.ShadowHookSoPath);
         if (!File.Exists(options.RuntimeDllPath))
@@ -64,7 +64,10 @@ public static class AndroidApkPackager
         if (!File.Exists(libMainSo) || !File.Exists(libPaeSo))
             throw new FileNotFoundException($"Native libraries not found in {options.NativeBuildDir}.");
 
-        HookManifest manifest = options.PrebuiltManifest ?? ResolveHooksFromCli(options.InputDirectory, options.Hooks);
+        using var inputWs = ApkInputWorkspace.Open(options.InputDirectory);
+        string resolvedInputDir = inputWs.ExtractedDir;
+
+        HookManifest manifest = options.PrebuiltManifest ?? ResolveHooksFromCli(resolvedInputDir, options.Hooks);
 
         string tempRoot = Path.Combine(Path.GetTempPath(), "pae-il2cpp-pack-" + Guid.NewGuid().ToString("N"));
         string stageDir = Path.Combine(tempRoot, "stage");
@@ -72,7 +75,7 @@ public static class AndroidApkPackager
 
         try
         {
-            StageExtractedApk(options.InputDirectory, stageDir);
+            StageExtractedApk(resolvedInputDir, stageDir);
             if (options.PatchedMetadataBytes != null)
             {
                 string metaRel = Path.Combine("assets", "bin", "Data", "Managed", "Metadata", "global-metadata.dat");
@@ -199,29 +202,13 @@ public static class AndroidApkPackager
         foreach (string src in Directory.EnumerateFiles(inputDir, "*", SearchOption.AllDirectories))
         {
             string rel = Path.GetRelativePath(inputDir, src).Replace('\\', '/');
-            if (IsOldSignatureFile(rel))
+            if (ApkInputWorkspace.IsOldSignatureFile(rel))
                 continue;
 
             string dst = Path.Combine(stageDir, rel.Replace('/', Path.DirectorySeparatorChar));
             Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
             File.Copy(src, dst, overwrite: true);
         }
-    }
-
-    static bool IsOldSignatureFile(string rel)
-    {
-        if (rel.Equals("stamp-cert-sha256", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (!rel.StartsWith("META-INF/", StringComparison.OrdinalIgnoreCase))
-            return false;
-        string name = rel.Substring("META-INF/".Length);
-        if (name.Contains('/'))
-            return false;
-        return name.Equals("MANIFEST.MF", StringComparison.OrdinalIgnoreCase) ||
-               name.EndsWith(".SF", StringComparison.OrdinalIgnoreCase) ||
-               name.EndsWith(".RSA", StringComparison.OrdinalIgnoreCase) ||
-               name.EndsWith(".DSA", StringComparison.OrdinalIgnoreCase) ||
-               name.EndsWith(".EC", StringComparison.OrdinalIgnoreCase);
     }
 
     static void CleanManifest(string stageDir)

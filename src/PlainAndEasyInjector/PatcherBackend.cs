@@ -61,6 +61,7 @@ public interface IPatcherBackend : IDisposable
     int SetStringInMethod(StringLiteralPatchRegistration request);
     void AddRunAtGameStart(Action hook, string? name);
     string? Save(string? outputDir, bool copyGameFiles);
+    bool Install();
 }
 
 /// <summary>Factory capable of recognizing and opening a target path for an external <see cref="IPatcherBackend"/>.</summary>

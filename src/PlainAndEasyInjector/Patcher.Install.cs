@@ -15,6 +15,20 @@ public sealed partial class Patcher
     // ------------------------------------------------------------------
     public bool Install()
     {
+        if (externalBackend != null)
+        {
+            try
+            {
+                return externalBackend.Install();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[PlainAndEasyInjector] Installing failed: {ex.Message}");
+                Console.Error.WriteLine(ex);
+                return false;
+            }
+        }
+
         var temp = Path.Combine(Path.GetTempPath(), "PlainAndEasyInjector-" + Guid.NewGuid().ToString("N"));
         try
         {

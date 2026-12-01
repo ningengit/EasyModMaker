@@ -30,7 +30,8 @@ public static class Il2CppStubGenerator
         string outputDir,
         IReadOnlySet<string>? assemblyFilter = null)
     {
-        using var ws = Il2CppWorkspace.Load(inputApkOrDir, new DiagnosticCollector());
+        using var inputWs = ApkInputWorkspace.Open(inputApkOrDir);
+        using var ws = Il2CppWorkspace.Load(inputWs.ExtractedDir, new DiagnosticCollector());
         return GenerateStubs(ws, outputDir, assemblyFilter);
     }
 
