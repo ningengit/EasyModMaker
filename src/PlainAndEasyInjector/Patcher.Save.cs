@@ -19,6 +19,9 @@ public sealed partial class Patcher
     {
         try
         {
+            if (externalBackend != null)
+                return externalBackend.Save(outputDir, copyGameFiles);
+
             outputDir = Path.GetFullPath(outputDir ?? Path.Combine(dllDir, "patched"));
             SaveCore(outputDir, copyGameFiles);
             if (startupEmitted)

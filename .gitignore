@@ -17,3 +17,12 @@ artifacts/
 local-feed/
 .nuget/
 TestResults/
+Directory.Build.user.props
+native/pae-android/build/
+native/pae-android/third_party/
+*.so
+*.apk
+*.aab
+*.aar
+*.keystore
+*.jks

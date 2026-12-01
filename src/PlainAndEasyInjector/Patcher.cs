@@ -12,12 +12,13 @@ namespace PlainAndEasyInjector;
 /// too: they're opened automatically, and Save()/Install() write every DLL that was changed.
 public sealed partial class Patcher : IDisposable
 {
-    readonly GameResolver resolver;
-    readonly ModuleDefinition module;          // the DLL you opened
-    readonly string inputPath;                 // where it lives in the game
-    readonly string dllDir;                    // its folder (Unity: ..._Data/Managed)
-    readonly string dataRoot;                  // the folder above (Unity: ..._Data): backups and RuntimeInitializeOnLoads.json live here
-    readonly InstallState install;
+    readonly GameResolver resolver = null!;
+    readonly ModuleDefinition module = null!; // the DLL you opened
+    readonly string inputPath = "";           // where it lives in the game
+    readonly string dllDir = "";              // its folder (Unity: ..._Data/Managed)
+    readonly string dataRoot = "";            // the folder above (Unity: ..._Data): backups and RuntimeInitializeOnLoads.json live here
+    readonly InstallState install = null!;
+    readonly IPatcherBackend? externalBackend;
     // DLLs that were changed (the opened one is always written)
     readonly HashSet<ModuleDefinition> dirty = new();
     // hook assembly path -> members that must become public so the patched DLL may call them
@@ -26,6 +27,18 @@ public sealed partial class Patcher : IDisposable
     readonly Dictionary<MethodDefinition, Instruction> beforeAnchors = new();
     // hook assemblies whose target framework was already checked
     readonly HashSet<string> checkedFrameworks = new(StringComparer.OrdinalIgnoreCase);
+
+    static readonly object BackendLock = new();
+    static readonly List<IPatcherBackendFactory> BackendFactories = new();
+    static bool probedIl2CppBackend;
+
+    internal bool IsExternalBackend => externalBackend != null;
+    internal IPatcherBackend ExternalBackend => externalBackend ?? throw new InvalidOperationException("No external backend attached.");
+
+    Patcher(IPatcherBackend backend)
+    {
+        externalBackend = backend;
+    }
 
     Patcher(string path)
     {
@@ -46,7 +59,57 @@ public sealed partial class Patcher : IDisposable
         catch { resolver.Dispose(); throw; }
     }
 
-    public static Patcher Open(string dllPath) => new(dllPath);
+    /// <summary>Registers an external patcher backend factory (such as Android IL2CPP).</summary>
+    public static void RegisterBackend(IPatcherBackendFactory factory)
+    {
+        if (factory == null) throw new ArgumentNullException(nameof(factory));
+        lock (BackendLock)
+        {
+            if (!BackendFactories.Contains(factory))
+                BackendFactories.Add(factory);
+        }
+    }
+
+    static IPatcherBackend? TryOpenBackend(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        bool isContainerOrDir = Directory.Exists(path) || path.EndsWith(".apk", StringComparison.OrdinalIgnoreCase);
+        if (!isContainerOrDir) return null;
+
+        lock (BackendLock)
+        {
+            foreach (var factory in BackendFactories)
+                if (factory.CanOpen(path))
+                    return factory.Open(path);
+
+            if (!probedIl2CppBackend)
+            {
+                probedIl2CppBackend = true;
+                try
+                {
+                    var asm = Assembly.Load("PlainAndEasyInjector.Il2Cpp");
+                    asm.GetType("PlainAndEasyInjector.Il2Cpp.Il2CppBackendRegistration")?
+                       .GetMethod("EnsureRegistered", BindingFlags.Public | BindingFlags.Static)?
+                       .Invoke(null, null);
+                }
+                catch
+                {
+                    // Optional backend assembly not present.
+                }
+
+                foreach (var factory in BackendFactories)
+                    if (factory.CanOpen(path))
+                        return factory.Open(path);
+            }
+        }
+        return null;
+    }
+
+    public static Patcher Open(string dllOrGamePath)
+    {
+        var backend = TryOpenBackend(dllOrGamePath);
+        return backend != null ? new Patcher(backend) : new Patcher(dllOrGamePath);
+    }
 
     /// Patching an already patched DLL would add every hook twice (and literal edits wouldn't find their text anymore).
     /// Normally Install()'s backup prevents that; this catches the case where the backup or its notes got lost.
@@ -64,17 +127,17 @@ public sealed partial class Patcher : IDisposable
     //   patcher.Method<Calculator>("Add").AddAfterRun<int>((calc, result) => result * 2);
     // ------------------------------------------------------------------
     public MethodSelector<T> Method<T>(string method) where T : class
-        => new(this, TypeFor(typeof(T)), method);
+        => IsExternalBackend ? new(this, typeof(T), null, method) : new(this, TypeFor(typeof(T)), method);
 
     /// Same, for types you can't use as <T>: static classes (typeof(Rewired.Consts)), structs, ...
     /// For static methods and static constructors (".cctor"), if the hook takes an 'instance' parameter typed as
     /// object or Type, it receives typeof(TargetType) so instance.GetMember(...) works as expected.
     public MethodSelector<object> Method(Type type, string method)
-        => new(this, TypeFor(type), method);
+        => IsExternalBackend ? new(this, type, null, method) : new(this, TypeFor(type), method);
 
     /// Same, by type name when you can't reference the type ("Namespace.Type", nested: "Outer+Inner").
     public MethodSelector<object> Method(string typeName, string method)
-        => new(this, FindType(typeName), method);
+        => IsExternalBackend ? new(this, null, typeName, method) : new(this, FindType(typeName), method);
 
     // ------------------------------------------------------------------
     // One-liners (method without overloads, hook without arguments or with Dictionary)
@@ -166,6 +229,11 @@ public sealed partial class Patcher : IDisposable
 
     public void Dispose()
     {
+        if (externalBackend != null)
+        {
+            externalBackend.Dispose();
+            return;
+        }
         resolver.Dispose();   // also disposes every opened game DLL, including the main one
     }
 
