@@ -82,6 +82,7 @@ internal sealed unsafe class Il2CppApi
     readonly delegate* unmanaged[Cdecl]<IntPtr, int> _stringLength;
     readonly delegate* unmanaged[Cdecl]<IntPtr, char*> _stringChars;
     readonly delegate* unmanaged[Cdecl]<char*, int, IntPtr> _stringNewUtf16;
+    readonly delegate* unmanaged[Cdecl]<IntPtr, byte, uint> _gcHandleNew;
 
     public Il2CppApi(IntPtr libIl2CppHandle)
     {
@@ -129,6 +130,7 @@ internal sealed unsafe class Il2CppApi
         _stringLength = (delegate* unmanaged[Cdecl]<IntPtr, int>)Get(libIl2CppHandle, "il2cpp_string_length");
         _stringChars = (delegate* unmanaged[Cdecl]<IntPtr, char*>)Get(libIl2CppHandle, "il2cpp_string_chars");
         _stringNewUtf16 = (delegate* unmanaged[Cdecl]<char*, int, IntPtr>)Get(libIl2CppHandle, "il2cpp_string_new_utf16");
+        _gcHandleNew = (delegate* unmanaged[Cdecl]<IntPtr, byte, uint>)GetOptional(libIl2CppHandle, "il2cpp_gchandle_new");
     }
 
     static IntPtr Get(IntPtr handle, string symbol)
@@ -165,6 +167,20 @@ internal sealed unsafe class Il2CppApi
         {
             return _stringNewUtf16(ptr, text.Length);
         }
+    }
+
+    public uint GcHandleNew(IntPtr obj, bool pinned = false)
+    {
+        if (obj == IntPtr.Zero || _gcHandleNew == null) return 0;
+        return _gcHandleNew(obj, pinned ? (byte)1 : (byte)0);
+    }
+
+    public IntPtr NewRootedString(string text)
+    {
+        IntPtr ptr = NewString(text);
+        if (ptr != IntPtr.Zero)
+            GcHandleNew(ptr, pinned: false);
+        return ptr;
     }
 
     public IntPtr FindImage(string assemblyOrImageName)

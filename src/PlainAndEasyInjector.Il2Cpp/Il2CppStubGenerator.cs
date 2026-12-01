@@ -124,14 +124,14 @@ public static class Il2CppStubGenerator
 
     static void EnsureTypeRecursive(ModuleDefinition mod, TypeDefinition td)
     {
-        if (!td.IsInterface && !td.IsAbstract && !td.IsEnum && !td.IsValueType)
-            EnsureConcreteTypeComplete(mod, td);
+        if (!td.IsInterface && !td.IsEnum && !td.IsValueType)
+            EnsureTypeComplete(mod, td);
 
         foreach (var nested in td.NestedTypes)
             EnsureTypeRecursive(mod, nested);
     }
 
-    static void EnsureConcreteTypeComplete(ModuleDefinition mod, TypeDefinition td)
+    static void EnsureTypeComplete(ModuleDefinition mod, TypeDefinition td)
     {
         // Collect hierarchy (derived -> base)
         var chain = new List<TypeDefinition>();
@@ -142,21 +142,24 @@ public static class Il2CppStubGenerator
             try { cur = cur.BaseType.Resolve(); } catch { cur = null; }
         }
 
-        // 1) Implement any missing abstract methods from base classes
-        foreach (var baseTd in chain.Skip(1))
+        // 1) Implement any missing abstract methods from base classes on concrete types
+        if (!td.IsAbstract)
         {
-            foreach (var absMethod in baseTd.Methods)
+            foreach (var baseTd in chain.Skip(1))
             {
-                if (!absMethod.IsAbstract) continue;
-                if (HasMatchingVirtualMethod(chain, absMethod.Name, absMethod.Parameters.Count, absMethod.GenericParameters.Count))
-                    continue;
-                try
+                foreach (var absMethod in baseTd.Methods)
                 {
-                    AddThrowStubMethod(mod, td, absMethod, isExplicitOverride: false, declaringOverrideRef: null);
-                }
-                catch
-                {
-                    // Skip unresolvable generic/stripped base abstract signatures cleanly.
+                    if (!absMethod.IsAbstract) continue;
+                    if (HasMatchingVirtualMethod(chain, absMethod.Name, absMethod.Parameters.Count, absMethod.GenericParameters.Count))
+                        continue;
+                    try
+                    {
+                        AddThrowStubMethod(mod, td, absMethod, isExplicitOverride: false, ifaceRef: null, ownerGit: null);
+                    }
+                    catch
+                    {
+                        // Skip unresolvable generic/stripped base abstract signatures cleanly.
+                    }
                 }
             }
         }
@@ -186,18 +189,7 @@ public static class Il2CppStubGenerator
 
                     try
                     {
-                        var importedIface = mod.ImportReference(ifaceRef, td);
-                        var overrideRef = new MethodReference(im.Name, mod.TypeSystem.Void, importedIface)
-                        {
-                            HasThis = true,
-                        };
-                        foreach (var gp in im.GenericParameters)
-                            overrideRef.GenericParameters.Add(new GenericParameter(gp.Name, overrideRef));
-                        overrideRef.ReturnType = mod.ImportReference(SubstituteType(im.ReturnType, git, overrideRef, td), overrideRef);
-                        foreach (var p in im.Parameters)
-                            overrideRef.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, mod.ImportReference(SubstituteType(p.ParameterType, git, overrideRef, td), overrideRef)));
-
-                        AddThrowStubMethod(mod, td, im, isExplicitOverride: true, declaringOverrideRef: overrideRef, ownerGit: git);
+                        AddThrowStubMethod(mod, td, im, isExplicitOverride: true, ifaceRef: ifaceRef, ownerGit: git);
                     }
                     catch
                     {
@@ -228,8 +220,8 @@ public static class Il2CppStubGenerator
         TypeDefinition td,
         MethodDefinition source,
         bool isExplicitOverride,
-        MethodReference? declaringOverrideRef,
-        GenericInstanceType? ownerGit = null)
+        TypeReference? ifaceRef,
+        GenericInstanceType? ownerGit)
     {
         string name = isExplicitOverride
             ? $"{source.DeclaringType.FullName}.{source.Name}"
@@ -244,20 +236,65 @@ public static class Il2CppStubGenerator
         var stub = new MethodDefinition(name, attrs, mod.TypeSystem.Void);
         foreach (var gp in source.GenericParameters)
             stub.GenericParameters.Add(new GenericParameter(gp.Name, stub));
-        stub.ReturnType = mod.ImportReference(SubstituteType(source.ReturnType, ownerGit, stub, td), stub);
+
+        TypeReference stubRet = mod.ImportReference(SubstituteType(source.ReturnType, ownerGit, stub, td), stub);
+        stub.ReturnType = stubRet;
+
+        var stubParamTypes = new List<TypeReference>(source.Parameters.Count);
         foreach (var p in source.Parameters)
         {
             var pt = SubstituteType(p.ParameterType, ownerGit, stub, td);
-            stub.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes & ~(ParameterAttributes.HasDefault | ParameterAttributes.Optional), mod.ImportReference(pt, stub)));
+            var importedPt = mod.ImportReference(pt, stub);
+            stubParamTypes.Add(importedPt);
+            stub.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes & ~(ParameterAttributes.HasDefault | ParameterAttributes.Optional), importedPt));
         }
 
-        if (declaringOverrideRef != null)
-            stub.Overrides.Add(declaringOverrideRef);
+        if (isExplicitOverride && ifaceRef != null)
+        {
+            var importedIface = mod.ImportReference(ifaceRef, td);
+            var overrideRef = new MethodReference(source.Name, mod.TypeSystem.Void, importedIface)
+            {
+                HasThis = true,
+            };
+            foreach (var gp in source.GenericParameters)
+                overrideRef.GenericParameters.Add(new GenericParameter(gp.Name, overrideRef));
+
+            overrideRef.ReturnType = RebindMethodGenericParameters(stubRet, stub, overrideRef);
+            for (int i = 0; i < source.Parameters.Count; i++)
+            {
+                var p = source.Parameters[i];
+                overrideRef.Parameters.Add(new ParameterDefinition(
+                    p.Name,
+                    p.Attributes,
+                    RebindMethodGenericParameters(stubParamTypes[i], stub, overrideRef)));
+            }
+            stub.Overrides.Add(overrideRef);
+        }
 
         var il = stub.Body.GetILProcessor();
         il.Emit(OpCodes.Ldnull);
         il.Emit(OpCodes.Throw);
         td.Methods.Add(stub);
+    }
+
+    static TypeReference RebindMethodGenericParameters(TypeReference tr, MethodDefinition fromMethod, MethodReference toMethod)
+    {
+        if (tr is GenericParameter gp && gp.Type == GenericParameterType.Method && gp.Owner == fromMethod && gp.Position < toMethod.GenericParameters.Count)
+            return toMethod.GenericParameters[gp.Position];
+        if (tr is ByReferenceType br)
+            return new ByReferenceType(RebindMethodGenericParameters(br.ElementType, fromMethod, toMethod));
+        if (tr is PointerType ptr)
+            return new PointerType(RebindMethodGenericParameters(ptr.ElementType, fromMethod, toMethod));
+        if (tr is ArrayType arr)
+            return new ArrayType(RebindMethodGenericParameters(arr.ElementType, fromMethod, toMethod), arr.Rank);
+        if (tr is GenericInstanceType git)
+        {
+            var clone = new GenericInstanceType(git.ElementType);
+            foreach (var arg in git.GenericArguments)
+                clone.GenericArguments.Add(RebindMethodGenericParameters(arg, fromMethod, toMethod));
+            return clone;
+        }
+        return tr;
     }
 
     static TypeReference SubstituteType(

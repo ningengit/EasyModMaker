@@ -33,7 +33,8 @@ public sealed record AndroidPackOptions(
     IReadOnlyList<HookSpec> Hooks,
     HookManifest? PrebuiltManifest = null,
     IReadOnlyList<string>? ExtraRuntimeDllPaths = null,
-    IReadOnlyList<string>? StubDllPaths = null);
+    IReadOnlyList<string>? StubDllPaths = null,
+    byte[]? PatchedMetadataBytes = null);
 
 public static class AndroidApkPackager
 {
@@ -72,6 +73,15 @@ public static class AndroidApkPackager
         try
         {
             StageExtractedApk(options.InputDirectory, stageDir);
+            if (options.PatchedMetadataBytes != null)
+            {
+                string metaRel = Path.Combine("assets", "bin", "Data", "Managed", "Metadata", "global-metadata.dat");
+                string metaStagePath = Path.Combine(stageDir, metaRel);
+                long oldLen = File.Exists(metaStagePath) ? new FileInfo(metaStagePath).Length : 0;
+                Directory.CreateDirectory(Path.GetDirectoryName(metaStagePath)!);
+                File.WriteAllBytes(metaStagePath, options.PatchedMetadataBytes);
+                Console.WriteLine($"[PlainAndEasyInjector.Il2Cpp] Wrote patched global-metadata.dat ({oldLen} -> {options.PatchedMetadataBytes.Length} bytes).");
+            }
             CleanManifest(stageDir);
             InjectNativeLibraries(stageDir, libMainSo, libPaeSo, options.ShadowHookSoPath, options.CoreClrRuntimeDir);
             InjectManagedPayload(stageDir, manifest, options);

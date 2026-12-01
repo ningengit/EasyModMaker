@@ -59,7 +59,10 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
     readonly List<string> _modAssemblyPaths = new();
     readonly HashSet<string> _trackedModAsmSet = new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string, Assembly> _stubRuntimeCache = new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<int, string> _metadataStringOverrides = new();
     readonly Func<AssemblyLoadContext, AssemblyName, Assembly?> _resolvingHandler;
+    Dictionary<int, HashSet<int>>? _stringLiteralRefMap;
+    Dictionary<int, int>? _literalSlotCounts;
 
     public Il2CppAndroidBackend(string inputDir)
     {
@@ -99,8 +102,15 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
 
     public void AddHook(HookRegistration request)
     {
-        TypeModel type = ResolveTargetType(request);
-        MethodModel method = ResolveMethod(type, request);
+        TypeModel type = ResolveTargetType(request.TargetClrType, request.TargetTypeName);
+        MethodModel method = ResolveMethod(
+            type,
+            request.MethodName,
+            request.ExplicitArgTypeNames,
+            request.HookArgTypes,
+            request.HookReturnType,
+            request.AllowVoidForBool,
+            request.ArgMode);
 
         ulong va = _ws.AddressMap!.GetMethodVa(method.Index);
         ulong rva = _ws.AddressMap.GetMethodRva(method.Index);
@@ -146,6 +156,177 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
         });
     }
 
+    public int SetStringInMethod(StringLiteralPatchRegistration request)
+    {
+        TypeModel type = ResolveTargetType(request.TargetClrType, request.TargetTypeName);
+        MethodModel method = ResolveMethod(
+            type,
+            request.MethodName,
+            request.ExplicitArgTypeNames,
+            hookArgTypes: null,
+            hookReturnType: null,
+            allowVoidForBool: false,
+            argMode: null);
+
+        var bodyList = Arm64StringLiteralScanner.GetTargetBodies(_ws, type, method);
+        var bodyIndexSet = new HashSet<int>(bodyList.Select(b => b.Index));
+        var ownerByMethodIndex = BuildBodyOwnerLookup(type, bodyList);
+
+        var allScanned = new List<StringLiteralOccurrence>();
+        foreach (var body in bodyList)
+            allScanned.AddRange(Arm64StringLiteralScanner.ScanMethod(_ws, body));
+
+        string EffectiveText(StringLiteralOccurrence occ)
+        {
+            var existingOv = _manifest.StringSlotOverrides.FirstOrDefault(
+                o => o.MethodToken == ownerByMethodIndex[occ.MethodIndex].Method.Token &&
+                     o.MethodRva == occ.MethodRva &&
+                     o.SlotRva == occ.SlotRva);
+            if (existingOv != null)
+                return existingOv.ReplacementText;
+            if (_metadataStringOverrides.TryGetValue(occ.StringLiteralIndex, out string? tier1))
+                return tier1;
+            return occ.Value;
+        }
+
+        var found = new List<StringLiteralOccurrence>();
+        foreach (var occ in allScanned)
+        {
+            if (string.Equals(EffectiveText(occ), request.From, StringComparison.Ordinal))
+                found.Add(occ);
+        }
+
+        if (found.Count == 0)
+        {
+            var present = allScanned.Select(occ => $"\"{EffectiveText(occ)}\"").Distinct(StringComparer.Ordinal).Take(30).ToList();
+            throw new InvalidOperationException(
+                $"\"{request.From}\" not found in {type.Name}.{method.Name}. " +
+                (present.Count == 0 ? "It has no string literals." : $"Its string literals: {string.Join(", ", present)}"));
+        }
+
+        List<StringLiteralOccurrence> chosen = request.Which switch
+        {
+            Occurrence.First => new List<StringLiteralOccurrence> { found[0] },
+            Occurrence.Last => new List<StringLiteralOccurrence> { found[^1] },
+            Occurrence.Specific => request.Positions.Select(p =>
+                p <= found.Count
+                    ? found[p - 1]
+                    : throw new ArgumentOutOfRangeException(
+                        nameof(request),
+                        $"You asked for match #{p} of \"{request.From}\", but {type.Name}.{method.Name} only has {found.Count}.")).ToList(),
+            _ => found
+        };
+
+        _stringLiteralRefMap ??= Arm64StringLiteralScanner.BuildStringLiteralReferenceMap(_ws);
+        _literalSlotCounts ??= Arm64StringLiteralScanner.BuildLiteralSlotCounts(_ws);
+
+        var chosenByLit = chosen.GroupBy(o => o.StringLiteralIndex);
+        foreach (var group in chosenByLit)
+        {
+            int litIdx = group.Key;
+            var chosenInLit = group.ToList();
+            bool hasExistingTier2 = _manifest.StringSlotOverrides.Any(o => o.StringLiteralIndex == litIdx);
+            bool allMethodRefsInBodies = _stringLiteralRefMap.TryGetValue(litIdx, out var refMethods)
+                && refMethods.All(mIdx => bodyIndexSet.Contains(mIdx));
+            int totalScannedForLit = allScanned.Count(o => o.StringLiteralIndex == litIdx);
+            bool allScannedOccurrencesChosen = chosenInLit.Count == totalScannedForLit;
+            int totalSlotsForLit = _literalSlotCounts.TryGetValue(litIdx, out int sc) ? sc : 1;
+            int chosenDistinctSlots = chosenInLit.Select(o => o.SlotRva).Distinct().Count();
+            bool noUnaccountedSlots = totalSlotsForLit <= chosenDistinctSlots;
+
+            if (!hasExistingTier2 && allMethodRefsInBodies && allScannedOccurrencesChosen && noUnaccountedSlots)
+            {
+                _metadataStringOverrides[litIdx] = request.To;
+                Console.WriteLine(
+                    $"[PlainAndEasyInjector] SetStringInMethod Tier 1 (global-metadata.dat) in {type.FullName}.{method.Name}: " +
+                    $"literal[{litIdx}] \"{request.From}\" -> \"{request.To}\" ({chosenInLit.Count} occurrence(s)).");
+            }
+            else
+            {
+                foreach (var bodyGroup in chosenInLit.GroupBy(o => (o.MethodIndex, o.SlotRva)))
+                {
+                    var sample = bodyGroup.First();
+                    int totalSameSlotInBody = allScanned.Count(o => o.MethodIndex == sample.MethodIndex && o.SlotRva == sample.SlotRva);
+                    if (bodyGroup.Count() < totalSameSlotInBody)
+                    {
+                        Console.WriteLine(
+                            $"[PlainAndEasyInjector] Warning: {ownerByMethodIndex[sample.MethodIndex].Type.FullName}.{ownerByMethodIndex[sample.MethodIndex].Method.Name} " +
+                            $"shares metadata slot RVA 0x{sample.SlotRva:X} across {totalSameSlotInBody} loads; all loads of that slot inside this method will use \"{request.To}\".");
+                    }
+
+                    var (ownerType, bodyMethod) = ownerByMethodIndex[sample.MethodIndex];
+                    UpsertTier2SlotOverride(ownerType, bodyMethod, sample, request.To);
+                }
+            }
+        }
+
+        return chosen.Count;
+    }
+
+    static Dictionary<int, (TypeModel Type, MethodModel Method)> BuildBodyOwnerLookup(TypeModel declaringType, List<MethodModel> bodies)
+    {
+        var result = new Dictionary<int, (TypeModel, MethodModel)>();
+        var bodySet = new HashSet<int>(bodies.Select(b => b.Index));
+        foreach (var m in declaringType.Methods)
+        {
+            if (bodySet.Contains(m.Index))
+                result[m.Index] = (declaringType, m);
+        }
+        foreach (var nested in declaringType.NestedTypes)
+        {
+            foreach (var m in nested.Methods)
+            {
+                if (bodySet.Contains(m.Index))
+                    result[m.Index] = (nested, m);
+            }
+        }
+        return result;
+    }
+
+    void UpsertTier2SlotOverride(TypeModel ownerType, MethodModel bodyMethod, StringLiteralOccurrence sample, string replacementText)
+    {
+        ulong methodVa = _ws.AddressMap!.GetMethodVa(bodyMethod.Index);
+        bool isFolded = _ws.AddressMap.CandidatesAt(methodVa).Count > 1;
+        var existing = _manifest.StringSlotOverrides.FirstOrDefault(
+            o => o.MethodToken == bodyMethod.Token &&
+                 o.MethodRva == sample.MethodRva &&
+                 o.SlotRva == sample.SlotRva);
+        if (existing != null)
+        {
+            existing.ReplacementText = replacementText;
+            Console.WriteLine(
+                $"[PlainAndEasyInjector] SetStringInMethod Tier 2 (updated slot guard) in {ownerType.FullName}.{bodyMethod.Name}: " +
+                $"slotRva=0x{sample.SlotRva:X} -> \"{replacementText}\".");
+            return;
+        }
+
+        var paramSpecs = BuildParamSpecs(bodyMethod);
+        var (retTypeName, retKind) = DescribeType(bodyMethod.ReturnTypeIndex, out _);
+        _manifest.StringSlotOverrides.Add(new StringSlotOverrideEntry
+        {
+            Assembly = ownerType.ImageName,
+            Namespace = ownerType.Namespace,
+            TypeName = RelativeTypeName(ownerType),
+            MethodName = bodyMethod.Name,
+            MethodToken = bodyMethod.Token,
+            ParamCount = bodyMethod.ParameterNames.Count,
+            Parameters = paramSpecs,
+            ReturnType = retTypeName,
+            ReturnKind = retKind,
+            IsStatic = bodyMethod.IsStatic,
+            MethodRva = sample.MethodRva,
+            IsFolded = isFolded,
+            SlotRva = sample.SlotRva,
+            StringLiteralIndex = sample.StringLiteralIndex,
+            OriginalText = sample.Value,
+            ReplacementText = replacementText,
+        });
+
+        Console.WriteLine(
+            $"[PlainAndEasyInjector] SetStringInMethod Tier 2 (slot guard) in {ownerType.FullName}.{bodyMethod.Name}: " +
+            $"methodRva=0x{sample.MethodRva:X}, slotRva=0x{sample.SlotRva:X}, literal[{sample.StringLiteralIndex}] \"{sample.Value}\" -> \"{replacementText}\".");
+    }
+
     public void AddRunAtGameStart(Action hook, string? name)
     {
         var (hookAsmPath, hookMethod, singletonField) = PrepareDelegate(hook);
@@ -185,6 +366,14 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
                 stubDlls = Il2CppStubGenerator.GenerateStubs(_ws, tempStubDir, neededStubImages);
             }
 
+            byte[]? patchedMetadataBytes = null;
+            if (_metadataStringOverrides.Count > 0)
+            {
+                string metaPath = Path.Combine(_inputDir, "assets", "bin", "Data", "Managed", "Metadata", "global-metadata.dat");
+                byte[] rawMeta = File.ReadAllBytes(metaPath);
+                patchedMetadataBytes = GlobalMetadataPatcher.PatchStringLiterals(rawMeta, _metadataStringOverrides);
+            }
+
             var packOpts = new AndroidPackOptions(
                 InputDirectory: _inputDir,
                 OutputApkPath: outApk,
@@ -197,7 +386,8 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
                 Hooks: Array.Empty<HookSpec>(),
                 PrebuiltManifest: _manifest,
                 ExtraRuntimeDllPaths: new[] { paeLibDll },
-                StubDllPaths: stubDlls);
+                StubDllPaths: stubDlls,
+                PatchedMetadataBytes: patchedMetadataBytes);
 
             AndroidApkPackager.Pack(packOpts);
             return outApk;
@@ -242,11 +432,11 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
         return string.Join("+", stack);
     }
 
-    TypeModel ResolveTargetType(HookRegistration request)
+    TypeModel ResolveTargetType(Type? targetClrType, string? targetTypeName)
     {
-        if (request.TargetClrType != null)
+        if (targetClrType != null)
         {
-            Type clr = request.TargetClrType;
+            Type clr = targetClrType;
             string asmStem = clr.Assembly.GetName().Name ?? "";
             string wantedFull = (clr.FullName ?? clr.Name).Replace('/', '+');
 
@@ -259,24 +449,31 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
             return hit ?? throw new InvalidOperationException($"Type '{clr.FullName}' not found in IL2CPP metadata.");
         }
 
-        string targetName = (request.TargetTypeName ?? "").Replace('/', '+');
+        string targetName = (targetTypeName ?? "").Replace('/', '+');
         var matches = _ws.Model.Types.Where(t => string.Equals(t.FullName, targetName, StringComparison.Ordinal)).ToList();
         if (matches.Count == 1) return matches[0];
         if (matches.Count > 1)
             return matches.FirstOrDefault(t => !Il2CppStubGenerator.IsFrameworkAssemblyName(t.ImageName)) ?? matches[0];
 
-        throw new InvalidOperationException($"Type '{request.TargetTypeName}' not found in IL2CPP metadata.");
+        throw new InvalidOperationException($"Type '{targetTypeName}' not found in IL2CPP metadata.");
     }
 
-    MethodModel ResolveMethod(TypeModel type, HookRegistration req)
+    MethodModel ResolveMethod(
+        TypeModel type,
+        string methodName,
+        string[]? explicitArgTypeNames,
+        Type[]? hookArgTypes,
+        Type? hookReturnType,
+        bool allowVoidForBool,
+        HookArgMode? argMode)
     {
-        var all = type.Methods.Where(m => m.Name == req.MethodName).ToList();
+        var all = type.Methods.Where(m => m.Name == methodName).ToList();
         if (all.Count == 0)
-            throw new InvalidOperationException($"No method '{req.MethodName}' on {type.FullName}.");
+            throw new InvalidOperationException($"No method '{methodName}' on {type.FullName}.");
 
         var hits = all;
-        string[]? wanted = req.ExplicitArgTypeNames
-            ?? (req.HookArgTypes is { Length: > 0 } ? req.HookArgTypes.Select(ClrFullName).ToArray() : null);
+        string[]? wanted = explicitArgTypeNames
+            ?? (hookArgTypes is { Length: > 0 } ? hookArgTypes.Select(ClrFullName).ToArray() : null);
 
         if (wanted != null)
         {
@@ -286,9 +483,9 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
                 : hits.Where(m => MethodParamNames(m, loose: true).SequenceEqual(wanted.Select(LooseName))).ToList();
         }
 
-        if (hits.Count > 1 && req.HookReturnType != null)
+        if (hits.Count > 1 && hookReturnType != null)
         {
-            if (req.AllowVoidForBool && req.HookReturnType == typeof(bool))
+            if (allowVoidForBool && hookReturnType == typeof(bool))
             {
                 var exactBool = hits.Where(m => DescribeType(m.ReturnTypeIndex, out _).FullName == "System.Boolean").ToList();
                 hits = exactBool.Count == 1
@@ -297,17 +494,17 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
             }
             else
             {
-                string wantRet = ClrFullName(req.HookReturnType);
+                string wantRet = ClrFullName(hookReturnType);
                 hits = hits.Where(m => DescribeType(m.ReturnTypeIndex, out _).FullName == wantRet).ToList();
             }
         }
 
         if (hits.Count == 1)
         {
-            if (req.ArgMode is HookArgMode.ByValue or HookArgMode.ByRef && req.HookArgTypes != null)
+            if (argMode is HookArgMode.ByValue or HookArgMode.ByRef && hookArgTypes != null)
             {
                 var actual = MethodParamNames(hits[0], loose: true).ToArray();
-                var declared = req.HookArgTypes.Select(t => LooseName(ClrFullName(t))).ToArray();
+                var declared = hookArgTypes.Select(t => LooseName(ClrFullName(t))).ToArray();
                 if (!actual.SequenceEqual(declared))
                     throw new InvalidOperationException($"Your hook's argument types don't match {FormatSig(hits[0])}.");
             }
@@ -316,8 +513,8 @@ internal sealed class Il2CppAndroidBackend : IPatcherBackend
 
         string available = string.Join("\n  ", all.Select(FormatSig));
         throw new InvalidOperationException(hits.Count == 0
-            ? $"No overload of '{req.MethodName}' on {type.FullName} matches. Available:\n  {available}"
-            : $"Still ambiguous: '{req.MethodName}' on {type.FullName} has multiple matching overloads. Available:\n  {available}");
+            ? $"No overload of '{methodName}' on {type.FullName} matches. Available:\n  {available}"
+            : $"Still ambiguous: '{methodName}' on {type.FullName} has multiple matching overloads. Available:\n  {available}");
     }
 
     void ValidateBeforeAfterRules(TypeModel type, MethodModel method, HookRegistration req)

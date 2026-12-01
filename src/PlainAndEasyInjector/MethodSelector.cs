@@ -244,8 +244,23 @@ public sealed class MethodSelector<T> where T : class
     // which: Occurrence.All (default) = every match, First, Last, or Specific followed by match numbers (1 = first
     // match, in that order), e.g. SetIntInMethod(10, 20, Occurrence.Specific, 1, 3). Returns how many literals were changed.
     public int SetStringInMethod(string from, string to, Occurrence which = Occurrence.All, params int[] positions)
-        => Patch((_, i) => i.OpCode == OpCodes.Ldstr && (string)i.Operand == from, i => i.Operand = to, which, positions,
-                 $"\"{from}\"", "string literals", (_, i) => i.OpCode == OpCodes.Ldstr ? $"\"{i.Operand}\"" : null);
+    {
+        if (patcher.IsExternalBackend)
+        {
+            positions ??= Array.Empty<int>();
+            CheckOccurrence(which, positions);
+            return patcher.ExternalBackend.SetStringInMethod(
+                new StringLiteralPatchRegistration(name, from, to, which, positions)
+                {
+                    TargetClrType = backendType,
+                    TargetTypeName = backendTypeName,
+                    ExplicitArgTypeNames = args,
+                });
+        }
+
+        return Patch((_, i) => i.OpCode == OpCodes.Ldstr && (string)i.Operand == from, i => i.Operand = to, which, positions,
+                     $"\"{from}\"", "string literals", (_, i) => i.OpCode == OpCodes.Ldstr ? $"\"{i.Operand}\"" : null);
+    }
 
     public int SetIntInMethod(int from, int to, Occurrence which = Occurrence.All, params int[] positions) => PatchI4(from, to, which, positions);
     public int SetUIntInMethod(uint from, uint to, Occurrence which = Occurrence.All, params int[] positions) => PatchI4(unchecked((int)from), unchecked((int)to), which, positions);
