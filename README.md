@@ -1,9 +1,10 @@
 # Easy Mod Maker
 
-Modular, game-agnostic C# Unity Mono modding toolkit (MIT license).
+Modular, game-agnostic C# Unity **Mono** and **Android IL2CPP** modding toolkit (MIT license).
 
 ## Projects
 
+### Core & Mono
 - **`src/AssetBundleModifier`** (`netstandard2.0`, NuGet `AssetBundleModifier`): Strongly-typed asset addressing and patching core (`AssetAddress`, `Handle<T>`, expression-based `FieldPath`, `ModPlan`, `AssetEditor<T>`, `AssetPatcher`, `IPatchOp`, `BackupStore`, `ClassDataResolver`) for Unity `.assets` files and AssetBundles.
 - **`src/AssetBundleModifier.Media`** (`netstandard2.0`, NuGet `AssetBundleModifier.Media`): Texture/Sprite (PNG to Unity `Texture2D`/`Sprite`) and Audio (WAV/OGG to FSB5 `AudioClip`) patch operations for `AssetBundleModifier`.
 - **`src/PlainAndEasyInjector`** (`net10.0;netstandard2.1`, NuGet `PlainAndEasyInjector`): Offline Mono.Cecil IL code patcher and runtime hook/asset loader for Unity Mono games (packs `ingame/netstandard2.1/PlainAndEasyInjector.dll` and `buildTransitive/PlainAndEasyInjector.targets`).
@@ -28,6 +29,14 @@ Real-game build (required for `Release` and `dotnet pack`):
 ```powershell
 dotnet build EasyModMaker.slnx -c Release -p:GameManaged="C:\Path\To\Game_Data\Managed"
 ```
+
+Run IL2CPP unit tests:
+
+```powershell
+dotnet test tests/PlainAndEasyInjector.Il2Cpp.Tests
+```
+
+*(Building `native/pae-android` requires Android NDK r27+ and CMake 3.31+.)*
 
 ## Class Data (`classdata.tpk`) Note
 
