@@ -23,6 +23,7 @@ public static class Il2CppBackendRegistration
         {
             Patcher.RegisterBackend(new Il2CppAndroidBackendFactory());
             Patcher.RegisterBackend(new Il2CppWindowsBackendFactory());
+            Patcher.RegisterBackend(new Il2CppLinuxBackendFactory());
         }
     }
 }

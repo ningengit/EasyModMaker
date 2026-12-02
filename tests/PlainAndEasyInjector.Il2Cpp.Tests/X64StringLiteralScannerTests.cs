@@ -189,4 +189,50 @@ public class X64StringLiteralScannerTests
 
         Assert.Empty(hits);
     }
+
+    [Fact]
+    public void ScanCodeBytes_ElfSystemVAbi_ClobbersRdiRsiOnCall_PreservesRbxR12()
+    {
+        const ulong gotSlot = 0x1_8050_4000UL;
+        const ulong slotSysV = 0x1_8060_1000UL;
+
+        byte[] code = Assemble(a =>
+        {
+            // Callee-saved RBX loads ELF .got pointer &slotSysV, copied to R12, survives call
+            a.EmitRip32(gotSlot, 0x48, 0x8B, 0x1D); // mov rbx, [rip+disp32]
+            a.Emit(c => c.mov(r12, rbx));
+            // Caller-saved RDI/RSI hold &slotSysV in System V ABI, must be clobbered by call
+            a.EmitRip32(slotSysV, 0x48, 0x8D, 0x3D); // lea rdi, [rip+disp32]
+            a.EmitRip32(slotSysV, 0x48, 0x8D, 0x35); // lea rsi, [rip+disp32]
+            a.Emit(c =>
+            {
+                c.call(FuncVa + 0x700);
+                c.mov(rax, __[rdi]); // must NOT emit when systemVAbi == true
+                c.mov(rcx, __[rsi]); // must NOT emit when systemVAbi == true
+                c.mov(rdx, __[r12]); // MUST emit (ViaGot = true)
+                c.ret();
+            });
+        });
+
+        var usages = new Dictionary<ulong, MetadataUsage>
+        {
+            [slotSysV] = new MetadataUsage(slotSysV, MetadataUsageKind.StringLiteral, 77),
+        };
+
+        var hits = X64StringLiteralScanner.ScanCodeBytes(
+            code,
+            FuncVa,
+            ImageBase,
+            usages,
+            addr => addr == gotSlot ? (true, slotSysV) : (false, 0UL),
+            idx => idx == 77 ? "ElfGotLiteral" : null,
+            methodIndex: 25,
+            methodRva: FuncVa - ImageBase,
+            systemVAbi: true);
+
+        Assert.Single(hits);
+        Assert.True(hits[0].ViaGot);
+        Assert.Equal(77, hits[0].StringLiteralIndex);
+        Assert.Equal("ElfGotLiteral", hits[0].Value);
+    }
 }

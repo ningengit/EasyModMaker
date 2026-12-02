@@ -36,6 +36,12 @@ public static class Il2CppStubGenerator
             return GenerateStubs(winWs, outputDir, assemblyFilter);
         }
 
+        if (LinuxIl2CppLocator.TryLocate(inputApkOrDir, out var linuxPaths))
+        {
+            using var linuxWs = Il2CppWorkspace.Load(linuxPaths.GameDir, new DiagnosticCollector());
+            return GenerateStubs(linuxWs, outputDir, assemblyFilter);
+        }
+
         using var inputWs = ApkInputWorkspace.Open(inputApkOrDir);
         using var ws = Il2CppWorkspace.Load(inputWs.ExtractedDir, new DiagnosticCollector());
         return GenerateStubs(ws, outputDir, assemblyFilter);
