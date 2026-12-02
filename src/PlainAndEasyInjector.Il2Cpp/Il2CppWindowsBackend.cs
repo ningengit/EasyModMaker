@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Il2CppStudio.Core.Diagnostics;
 using Il2CppStudio.Core.Workspace;
 
@@ -11,6 +10,7 @@ public static class Il2CppWindowsOptions
     public static string? RuntimeDllPath { get; set; }
     public static string? StubsDir { get; set; }
     public static string DotNetRuntimeVersion { get; set; } = "11.0.0";
+    public static string? ModName { get; set; }
 }
 
 internal sealed class Il2CppWindowsBackendFactory : IPatcherBackendFactory
@@ -90,62 +90,33 @@ internal sealed class Il2CppWindowsBackend : Il2CppBackendBase
         if (!File.Exists(proxyDll))
             throw new FileNotFoundException($"Could not locate native Windows proxy DLL at '{proxyDll}'.", proxyDll);
 
+        string modName = ResolveModName(Il2CppWindowsOptions.ModName);
         var (allModDlls, stubDlls, tempStubDir) = PrepareModsAndStubs();
         try
         {
             byte[]? patchedMetadataBytes = BuildPatchedMetadataBytes();
 
-            string paeDir = Path.Combine(targetDir, "pae");
-            if (Directory.Exists(paeDir))
-                Directory.Delete(paeDir, recursive: true);
-            Directory.CreateDirectory(paeDir);
-            string modsDir = Path.Combine(paeDir, "mods");
-            string stubsDir = Path.Combine(paeDir, "stubs");
-            Directory.CreateDirectory(modsDir);
-            Directory.CreateDirectory(stubsDir);
-
             // 1. Drop-in proxy DLL alongside the game executable / UnityPlayer.dll
             File.Copy(proxyDll, Path.Combine(targetDir, "version.dll"), overwrite: true);
 
-            // 2. Managed runtime + runtimeconfig + PlainAndEasyInjector
-            CopyFileAndOptionalPdb(runtimeDll, paeDir);
-            CopyFileAndOptionalPdb(paeLibDll, paeDir);
-            WriteRuntimeConfig(Path.Combine(paeDir, "PlainAndEasyInjector.Il2Cpp.Runtime.runtimeconfig.json"));
-
-            // 3. Mod DLLs + generated stub assemblies
-            foreach (string modDll in allModDlls)
-                CopyFileAndOptionalPdb(modDll, modsDir);
-            foreach (string stubDll in stubDlls)
-                File.Copy(stubDll, Path.Combine(stubsDir, Path.GetFileName(stubDll)), overwrite: true);
-
-            // 4. hooks.json manifest
-            var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
-            File.WriteAllText(Path.Combine(paeDir, "hooks.json"), JsonSerializer.Serialize(Manifest, jsonOpts));
-
-            // 5. Tier 1 patched global-metadata.dat (backing up untouched original on in-place Install)
-            if (patchedMetadataBytes != null)
-            {
-                string relMeta = Path.GetRelativePath(_paths.GameDir, _paths.MetadataPath);
-                string targetMeta = Path.Combine(targetDir, relMeta);
-                Directory.CreateDirectory(Path.GetDirectoryName(targetMeta)!);
-
-                if (backupMetadataInPlace)
-                {
-                    ReleaseWorkspace();
-                    string backupDir = Path.Combine(_paths.GameDir, "_PlainAndEasyInjector_backup");
-                    string backupMeta = Path.Combine(backupDir, "global-metadata.dat");
-                    if (!File.Exists(backupMeta) && File.Exists(_paths.MetadataPath))
-                    {
-                        Directory.CreateDirectory(backupDir);
-                        File.Copy(_paths.MetadataPath, backupMeta, overwrite: false);
-                    }
-                }
-
-                File.WriteAllBytes(targetMeta, patchedMetadataBytes);
-            }
+            // 2. Additive per-mod staging under pae/mods/<ModName>/ + runtime + stubs + metadata backup
+            StageDesktopPayload(
+                targetDir: targetDir,
+                sourceGameDir: _paths.GameDir,
+                sourceMetadataPath: _paths.MetadataPath,
+                runtimeDll: runtimeDll,
+                paeLibDll: paeLibDll,
+                dotNetRuntimeVersion: Il2CppWindowsOptions.DotNetRuntimeVersion,
+                modName: modName,
+                manifest: Manifest,
+                allModDlls: allModDlls,
+                stubDlls: stubDlls,
+                patchedMetadataBytes: patchedMetadataBytes,
+                backupMetadataInPlace: backupMetadataInPlace,
+                beforeMetadataWrite: backupMetadataInPlace ? ReleaseWorkspace : null);
 
             Console.WriteLine(
-                $"[PlainAndEasyInjector] Staged Windows IL2CPP mod into '{targetDir}' " +
+                $"[PlainAndEasyInjector] Staged Windows IL2CPP mod '{modName}' into '{targetDir}' " +
                 $"({Manifest.Hooks.Count} hook(s), {Manifest.StartupHooks.Count} startup(s), {Manifest.StringSlotOverrides.Count} Tier-2 slot guard(s)" +
                 (patchedMetadataBytes != null ? ", Tier-1 metadata patched" : "") + ").");
         }
@@ -161,33 +132,6 @@ internal sealed class Il2CppWindowsBackend : Il2CppBackendBase
                 // Best effort cleanup.
             }
         }
-    }
-
-    static void CopyFileAndOptionalPdb(string dllPath, string destDir)
-    {
-        string fileName = Path.GetFileName(dllPath);
-        File.Copy(dllPath, Path.Combine(destDir, fileName), overwrite: true);
-        string pdb = Path.ChangeExtension(dllPath, ".pdb");
-        if (File.Exists(pdb))
-            File.Copy(pdb, Path.Combine(destDir, Path.GetFileName(pdb)), overwrite: true);
-    }
-
-    static void WriteRuntimeConfig(string path)
-    {
-        var config = new
-        {
-            runtimeOptions = new
-            {
-                tfm = "net11.0",
-                framework = new
-                {
-                    name = "Microsoft.NETCore.App",
-                    version = Il2CppWindowsOptions.DotNetRuntimeVersion,
-                },
-                rollForward = "LatestMinor",
-            },
-        };
-        File.WriteAllText(path, JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
     }
 
     static void CopyGameTree(string sourceDir, string destDir)
@@ -211,15 +155,6 @@ internal sealed class Il2CppWindowsBackend : Il2CppBackendBase
                 continue;
             File.Copy(file, Path.Combine(destDir, name), overwrite: true);
         }
-    }
-
-    static void CopyDirectoryRecursive(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (string file in Directory.GetFiles(sourceDir, "*", SearchOption.TopDirectoryOnly))
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
-        foreach (string sub in Directory.GetDirectories(sourceDir, "*", SearchOption.TopDirectoryOnly))
-            CopyDirectoryRecursive(sub, Path.Combine(destDir, Path.GetFileName(sub)));
     }
 
     static string ResolveNativeBuildDir()

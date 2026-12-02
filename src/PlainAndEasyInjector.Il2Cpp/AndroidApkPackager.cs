@@ -34,7 +34,8 @@ public sealed record AndroidPackOptions(
     HookManifest? PrebuiltManifest = null,
     IReadOnlyList<string>? ExtraRuntimeDllPaths = null,
     IReadOnlyList<string>? StubDllPaths = null,
-    byte[]? PatchedMetadataBytes = null);
+    byte[]? PatchedMetadataBytes = null,
+    string? ModName = null);
 
 public static class AndroidApkPackager
 {
@@ -233,9 +234,12 @@ public static class AndroidApkPackager
 
         string origMain = Path.Combine(arm64Dir, "libmain.so");
         string movedOrig = Path.Combine(arm64Dir, "libmain_orig.so");
-        if (!File.Exists(origMain))
-            throw new FileNotFoundException("Original libmain.so not found in APK.", origMain);
-        File.Move(origMain, movedOrig, overwrite: true);
+        if (!File.Exists(movedOrig))
+        {
+            if (!File.Exists(origMain))
+                throw new FileNotFoundException("Original libmain.so not found in APK.", origMain);
+            File.Move(origMain, movedOrig, overwrite: true);
+        }
 
         File.Copy(libMainSo, origMain, overwrite: true);
         File.Copy(libPaeSo, Path.Combine(arm64Dir, "libpae_native.so"), overwrite: true);
@@ -272,8 +276,43 @@ public static class AndroidApkPackager
         Directory.CreateDirectory(modsDir);
         Directory.CreateDirectory(stubsDir);
 
-        string hooksJsonPath = Path.Combine(paeDir, "hooks.json");
-        File.WriteAllText(hooksJsonPath, JsonSerializer.Serialize(manifest, JsonOptions), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        string? explicitModName = !string.IsNullOrWhiteSpace(options.ModName)
+            ? Il2CppBackendBase.SanitizeModName(options.ModName)
+            : options.ModDllPaths.Count > 0
+                ? Il2CppBackendBase.SanitizeModName(Path.GetFileNameWithoutExtension(options.ModDllPaths[0]))
+                : null;
+
+        string hooksJsonPath;
+        if (explicitModName != null)
+        {
+            string targetModDir = Path.Combine(modsDir, explicitModName);
+            if (Directory.Exists(targetModDir))
+                Directory.Delete(targetModDir, recursive: true);
+            Directory.CreateDirectory(targetModDir);
+
+            manifest.ModName = explicitModName;
+            hooksJsonPath = Path.Combine(targetModDir, "hooks.json");
+            File.WriteAllText(hooksJsonPath, JsonSerializer.Serialize(manifest, JsonOptions), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            foreach (string modDll in options.ModDllPaths)
+            {
+                if (!File.Exists(modDll))
+                    throw new FileNotFoundException($"Mod assembly not found: {modDll}");
+                File.Copy(modDll, Path.Combine(targetModDir, Path.GetFileName(modDll)), overwrite: true);
+            }
+        }
+        else
+        {
+            hooksJsonPath = Path.Combine(paeDir, "hooks.json");
+            File.WriteAllText(hooksJsonPath, JsonSerializer.Serialize(manifest, JsonOptions), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            foreach (string modDll in options.ModDllPaths)
+            {
+                if (!File.Exists(modDll))
+                    throw new FileNotFoundException($"Mod assembly not found: {modDll}");
+                File.Copy(modDll, Path.Combine(modsDir, Path.GetFileName(modDll)), overwrite: true);
+            }
+        }
 
         string runtimeDest = Path.Combine(paeDir, Path.GetFileName(options.RuntimeDllPath));
         File.Copy(options.RuntimeDllPath, runtimeDest, overwrite: true);
@@ -286,13 +325,6 @@ public static class AndroidApkPackager
                     throw new FileNotFoundException($"Extra runtime dependency not found: {extra}");
                 File.Copy(extra, Path.Combine(paeDir, Path.GetFileName(extra)), overwrite: true);
             }
-        }
-
-        foreach (string modDll in options.ModDllPaths)
-        {
-            if (!File.Exists(modDll))
-                throw new FileNotFoundException($"Mod assembly not found: {modDll}");
-            File.Copy(modDll, Path.Combine(modsDir, Path.GetFileName(modDll)), overwrite: true);
         }
 
         int stubCount = 0;
@@ -328,13 +360,9 @@ public static class AndroidApkPackager
         File.WriteAllText(Path.Combine(paeDir, "files.txt"), string.Join('\n', relFiles) + "\n", new UTF8Encoding(false));
 
         string stamp = ComputePayloadStamp(
-            hooksJsonPath,
-            runtimeDest,
-            options.ExtraRuntimeDllPaths,
-            options.ModDllPaths,
-            options.StubDllPaths,
-            Path.Combine(options.NativeBuildDir, "libpae_native.so"),
-            relFiles.Count);
+            paeDir,
+            relFiles,
+            Path.Combine(options.NativeBuildDir, "libpae_native.so"));
         File.WriteAllText(Path.Combine(paeDir, "stamp.txt"), stamp, new UTF8Encoding(false));
 
         Console.WriteLine(
@@ -343,32 +371,27 @@ public static class AndroidApkPackager
     }
 
     static string ComputePayloadStamp(
-        string hooksJsonPath,
-        string runtimeDll,
-        IReadOnlyList<string>? extraRuntimeDlls,
-        IReadOnlyList<string> modDlls,
-        IReadOnlyList<string>? stubDlls,
-        string nativeSo,
-        int fileCount)
+        string paeDir,
+        IReadOnlyList<string> relFiles,
+        string nativeSo)
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        static void Feed(IncrementalHash h, string path)
+        static void Feed(IncrementalHash h, string label, string path)
         {
-            h.AppendData(Encoding.UTF8.GetBytes(Path.GetFileName(path)));
+            h.AppendData(Encoding.UTF8.GetBytes(label));
             h.AppendData(File.ReadAllBytes(path));
         }
-        Feed(sha, hooksJsonPath);
-        Feed(sha, runtimeDll);
-        Feed(sha, nativeSo);
-        if (extraRuntimeDlls != null)
-            foreach (var ext in extraRuntimeDlls.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-                Feed(sha, ext);
-        foreach (var mod in modDlls.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-            Feed(sha, mod);
-        if (stubDlls != null)
-            foreach (var s in stubDlls.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-                Feed(sha, s);
-        sha.AppendData(Encoding.UTF8.GetBytes($"count={fileCount}"));
+
+        Feed(sha, Path.GetFileName(nativeSo), nativeSo);
+        foreach (string rel in relFiles)
+        {
+            if (rel.StartsWith("bcl/", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string full = Path.Combine(paeDir, rel.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(full))
+                Feed(sha, rel, full);
+        }
+        sha.AppendData(Encoding.UTF8.GetBytes($"count={relFiles.Count}"));
         return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
     }
 

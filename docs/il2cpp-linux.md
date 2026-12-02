@@ -95,7 +95,7 @@ Running `patcher.Install()` (or `patcher.Save(...)`) creates:
     global-metadata.dat                               # Original backup (created when Tier 1 metadata patching runs)
   <Game>_Data/il2cpp_data/Metadata/global-metadata.dat
   pae/
-    hooks.json                                        # Hook, startup, and Tier-2 slot guard manifest
+    load_order.txt                                    # Optional mod load order (one <ModName> per line; '#' comments)
     PlainAndEasyInjector.Il2Cpp.Runtime.dll
     PlainAndEasyInjector.Il2Cpp.Runtime.runtimeconfig.json
     PlainAndEasyInjector.dll
@@ -103,10 +103,17 @@ Running `patcher.Install()` (or `patcher.Save(...)`) creates:
     LogOutput.log                                     # Runtime & hook installation log
     ModOutput.log                                     # Managed mod PaeLog / ModLogger output
     mods/
-      <YourMod>.dll
+      <ModName>/
+        hooks.json                                    # Per-mod hook, startup, and Tier-2 slot guard manifest
+        <ModName>.dll                                 # Mod assembly and non-shared dependencies
     stubs/
       Assembly-CSharp.dll ...
 ```
+
+### Multi-Mod Support & Uninstalling
+
+- `patcher.Install()` is **additive**: installing multiple mods stages each under `pae/mods/<ModName>/`, preserves existing mods, and keeps the original `_PlainAndEasyInjector_backup/global-metadata.dat` untouched. Reinstalling the same `<ModName>` replaces only that mod's folder, and `Patcher.UninstallMod(gameDir, "<ModName>")` removes a single mod.
+- Override `<ModName>` via `Il2CppOptions.ModName` or `Il2CppLinuxOptions.ModName`, and control load order with an optional `pae/load_order.txt` (default alphabetical; one native detour per shared RVA with per-mod error isolation).
 
 Launch the modded game via:
 

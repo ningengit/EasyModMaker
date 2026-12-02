@@ -15,6 +15,7 @@ public static class Il2CppAndroidOptions
     public static string? AdbPath { get; set; }
     public static string? AdbDeviceSerial { get; set; }
     public static string? InstallApkPath { get; set; }
+    public static string? ModName { get; set; }
 }
 
 internal sealed class Il2CppAndroidBackendFactory : IPatcherBackendFactory
@@ -93,7 +94,8 @@ internal sealed class Il2CppAndroidBackend : Il2CppBackendBase
                 PrebuiltManifest: Manifest,
                 ExtraRuntimeDllPaths: new[] { paeLibDll },
                 StubDllPaths: stubDlls,
-                PatchedMetadataBytes: patchedMetadataBytes);
+                PatchedMetadataBytes: patchedMetadataBytes,
+                ModName: ResolveModName(Il2CppAndroidOptions.ModName));
 
             AndroidApkPackager.Pack(packOpts);
             return outApk;

@@ -120,7 +120,7 @@ internal sealed unsafe class HookSlot
             }
             catch (Exception ex)
             {
-                PaeAndroidLog.Error($"Exception in Before hook for {TargetDisplayName}: {ex}");
+                PaeAndroidLog.Error($"Exception in Before hook [{h.ModLabel}] for {TargetDisplayName}: {ex}");
             }
         }
     }
@@ -137,7 +137,7 @@ internal sealed unsafe class HookSlot
             }
             catch (Exception ex)
             {
-                PaeAndroidLog.Error($"Exception in After hook for {TargetDisplayName}: {ex}");
+                PaeAndroidLog.Error($"Exception in After hook [{h.ModLabel}] for {TargetDisplayName}: {ex}");
             }
         }
     }
@@ -181,6 +181,8 @@ internal sealed class BoundHook
     readonly object? _singleton;
     readonly HookEntry _entry;
     readonly ParameterInfo[] _hookParams;
+
+    public string ModLabel => string.IsNullOrEmpty(_entry.ModName) ? _entry.HookAssembly : _entry.ModName!;
 
     public BoundHook(HookEntry entry, MethodInfo method, object? singleton)
     {
@@ -482,12 +484,20 @@ internal static unsafe class Il2CppHookEngine
 
         foreach (var entry in entries)
         {
-            var (method, singleton) = hookResolver(entry);
-            var bound = new BoundHook(entry, method, singleton);
-            if (string.Equals(entry.Kind, "Before", StringComparison.OrdinalIgnoreCase))
-                slot.BeforeHooks.Add(bound);
-            else
-                slot.AfterHooks.Add(bound);
+            try
+            {
+                var (method, singleton) = hookResolver(entry);
+                var bound = new BoundHook(entry, method, singleton);
+                if (string.Equals(entry.Kind, "Before", StringComparison.OrdinalIgnoreCase))
+                    slot.BeforeHooks.Add(bound);
+                else
+                    slot.AfterHooks.Add(bound);
+            }
+            catch (Exception ex)
+            {
+                string label = string.IsNullOrEmpty(entry.ModName) ? entry.HookAssembly : entry.ModName!;
+                PaeAndroidLog.Error($"Failed to bind hook [{label}] for {display}: {ex}");
+            }
         }
 
         if (slotOverrides != null)

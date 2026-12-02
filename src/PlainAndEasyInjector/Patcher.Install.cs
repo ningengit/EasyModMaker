@@ -78,6 +78,55 @@ public sealed partial class Patcher
         return count;
     }
 
+    /// <summary>
+    /// Removes a single staged IL2CPP mod folder (<c>pae/mods/&lt;modName&gt;</c> or <c>assets/pae/mods/&lt;modName&gt;</c>)
+    /// while leaving other installed mods and backups intact.
+    /// </summary>
+    public static bool UninstallMod(string gamePath, string modName)
+    {
+        if (string.IsNullOrWhiteSpace(gamePath) || string.IsNullOrWhiteSpace(modName))
+            return false;
+
+        string trimmed = modName.Trim();
+        if (trimmed is "." or ".." ||
+            trimmed.Contains('/') ||
+            trimmed.Contains('\\') ||
+            trimmed.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            return false;
+        }
+
+        string full;
+        try { full = Path.GetFullPath(gamePath); }
+        catch { return false; }
+
+        string? rootDir = File.Exists(full)
+            ? Path.GetDirectoryName(full)
+            : Directory.Exists(full)
+                ? full
+                : null;
+        if (string.IsNullOrEmpty(rootDir))
+            return false;
+
+        string[] candidates =
+        [
+            Path.Combine(rootDir, "pae", "mods", trimmed),
+            Path.Combine(rootDir, "assets", "pae", "mods", trimmed),
+        ];
+
+        bool removed = false;
+        foreach (string modDir in candidates)
+        {
+            if (Directory.Exists(modDir))
+            {
+                Directory.Delete(modDir, recursive: true);
+                Info($"Uninstalled mod '{trimmed}' from '{modDir}'.");
+                removed = true;
+            }
+        }
+        return removed;
+    }
+
     /// Which file to read a game DLL from: the backed-up original if the file in the game is our patched copy.
     string ReadPathFor(string gamePath) => install.OriginalOf(gamePath);
 

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace PlainAndEasyInjector.Il2Cpp.Runtime;
 
 public enum Il2CppAbiKind
@@ -36,6 +38,8 @@ public sealed class ParamSpec
 public sealed class HookManifest
 {
     public int Version { get; set; } = 2;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ModName { get; set; }
     public List<HookEntry> Hooks { get; set; } = new();
     public List<StartupHookEntry> StartupHooks { get; set; } = new();
     public List<StringSlotOverrideEntry> StringSlotOverrides { get; set; } = new();
@@ -69,6 +73,8 @@ public sealed class StartupHookEntry
     public string HookMethod { get; set; } = "";
     public uint HookMethodToken { get; set; }
     public string? SingletonField { get; set; }
+    [JsonIgnore] public string? ModName { get; set; }
+    [JsonIgnore] public string? ModDir { get; set; }
 }
 
 public sealed class HookEntry
@@ -94,4 +100,6 @@ public sealed class HookEntry
     public string HookMethod { get; set; } = "";
     public uint HookMethodToken { get; set; }
     public string? SingletonField { get; set; }
+    [JsonIgnore] public string? ModName { get; set; }
+    [JsonIgnore] public string? ModDir { get; set; }
 }

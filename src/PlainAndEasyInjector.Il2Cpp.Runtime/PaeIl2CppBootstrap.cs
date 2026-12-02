@@ -7,11 +7,15 @@ using PlainAndEasyInjector.Logging;
 
 namespace PlainAndEasyInjector.Il2Cpp.Runtime;
 
+internal sealed record LoadedModManifest(string ModName, string ModDir, string ManifestPath, HookManifest Manifest);
+
 public static class PaeIl2CppBootstrap
 {
     // Pin delegates and GCHandles forever so native trampolines never jump to collected stubs.
     static readonly List<object> PinnedObjects = new();
     static readonly Dictionary<string, Assembly> LoadedModAssemblies = new(StringComparer.OrdinalIgnoreCase);
+    static readonly List<string> RegisteredModDirs = new();
+    static readonly object ModDirGate = new();
 
     [UnmanagedCallersOnly]
     public static int InitializeNative(IntPtr ctxPtr) => Initialize(ctxPtr);
@@ -37,15 +41,14 @@ public static class PaeIl2CppBootstrap
         ConfigureLogging(bridge.PaeDir);
         PaeAndroidLog.Info($"Managed CoreCLR booted: {RuntimeInformation.FrameworkDescription}, base=0x{bridge.LibIl2CppBase:X}");
 
-        var manifestPath = Path.Combine(bridge.PaeDir, "hooks.json");
-        if (!File.Exists(manifestPath))
+        var loadedMods = DiscoverManifests(bridge.PaeDir);
+        if (loadedMods.Count == 0)
         {
-            PaeAndroidLog.Warn($"No hooks.json found at '{manifestPath}'.");
+            PaeAndroidLog.Warn($"No hooks.json found under '{bridge.PaeDir}'.");
             return 0;
         }
 
-        var manifest = JsonSerializer.Deserialize<HookManifest>(File.ReadAllText(manifestPath))
-            ?? throw new InvalidDataException("hooks.json deserialized to null.");
+        RegisterModDirectories(loadedMods.Select(m => m.ModDir));
 
         if (bridge.LibIl2CppHandle == IntPtr.Zero || bridge.LibIl2CppBase == IntPtr.Zero)
         {
@@ -59,7 +62,20 @@ public static class PaeIl2CppBootstrap
         il2cpp.EnsureThreadAttached();
         MemberAccess.Backend = new Il2CppMemberAccessBackend(il2cpp);
 
-        var groups = GroupTargets(manifest.Hooks, manifest.StringSlotOverrides);
+        var allHooks = new List<HookEntry>();
+        var allOverrides = new List<StringSlotOverrideEntry>();
+        var allStartupHooks = new List<StartupHookEntry>();
+        foreach (var mod in loadedMods)
+        {
+            PaeAndroidLog.Info(
+                $"Loaded mod manifest '{mod.ModName}' ({mod.Manifest.Hooks.Count} hook(s), " +
+                $"{mod.Manifest.StringSlotOverrides.Count} slot guard(s), {mod.Manifest.StartupHooks.Count} startup(s)).");
+            allHooks.AddRange(mod.Manifest.Hooks);
+            allOverrides.AddRange(mod.Manifest.StringSlotOverrides);
+            allStartupHooks.AddRange(mod.Manifest.StartupHooks);
+        }
+
+        var groups = GroupTargets(allHooks, allOverrides);
         int installedSlots = 0;
 
         foreach (var group in groups)
@@ -69,11 +85,125 @@ public static class PaeIl2CppBootstrap
         }
 
         PaeAndroidLog.Info(
-            $"Installed {manifest.Hooks.Count} IL2CPP hook(s) and {manifest.StringSlotOverrides.Count} string slot override(s) " +
+            $"Loaded {loadedMods.Count} mod(s): installed {allHooks.Count} IL2CPP hook(s) and {allOverrides.Count} string slot override(s) " +
             $"across {installedSlots}/{groups.Count} target(s).");
 
-        RunStartupHooks(bridge.PaeDir, manifest.StartupHooks);
+        RunStartupHooks(bridge.PaeDir, allStartupHooks);
         return 0;
+    }
+
+    internal static List<LoadedModManifest> DiscoverManifests(string paeDir)
+    {
+        var result = new List<LoadedModManifest>();
+        string modsRoot = Path.Combine(paeDir, "mods");
+
+        if (Directory.Exists(modsRoot))
+        {
+            var byFolderName = new Dictionary<string, (string Dir, string JsonPath)>(StringComparer.OrdinalIgnoreCase);
+            foreach (string subDir in Directory.EnumerateDirectories(modsRoot, "*", SearchOption.TopDirectoryOnly))
+            {
+                string hooksPath = Path.Combine(subDir, "hooks.json");
+                if (File.Exists(hooksPath))
+                {
+                    string folder = Path.GetFileName(subDir);
+                    byFolderName[folder] = (subDir, hooksPath);
+                }
+            }
+
+            if (byFolderName.Count > 0)
+            {
+                var orderedFolders = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                string loadOrderPath = Path.Combine(paeDir, "load_order.txt");
+                if (File.Exists(loadOrderPath))
+                {
+                    foreach (string rawLine in File.ReadAllLines(loadOrderPath))
+                    {
+                        string trimmed = rawLine.Trim();
+                        if (trimmed.Length == 0 || trimmed.StartsWith('#'))
+                            continue;
+                        if (byFolderName.ContainsKey(trimmed) && seen.Add(trimmed))
+                            orderedFolders.Add(trimmed);
+                    }
+                }
+
+                foreach (string remaining in byFolderName.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (seen.Add(remaining))
+                        orderedFolders.Add(remaining);
+                }
+
+                foreach (string folder in orderedFolders)
+                {
+                    var (modDir, hooksPath) = byFolderName[folder];
+                    try
+                    {
+                        var manifest = JsonSerializer.Deserialize<HookManifest>(File.ReadAllText(hooksPath))
+                            ?? throw new InvalidDataException($"'{hooksPath}' deserialized to null.");
+                        string modName = string.IsNullOrWhiteSpace(manifest.ModName) ? folder : manifest.ModName!;
+                        StampManifestOwnership(manifest, modName, modDir);
+                        result.Add(new LoadedModManifest(modName, modDir, hooksPath, manifest));
+                    }
+                    catch (Exception ex)
+                    {
+                        PaeAndroidLog.Error($"Failed to load mod manifest '{hooksPath}': {ex}");
+                    }
+                }
+
+                return result;
+            }
+        }
+
+        string legacyPath = Path.Combine(paeDir, "hooks.json");
+        if (File.Exists(legacyPath))
+        {
+            try
+            {
+                var manifest = JsonSerializer.Deserialize<HookManifest>(File.ReadAllText(legacyPath))
+                    ?? throw new InvalidDataException($"'{legacyPath}' deserialized to null.");
+                string modName = string.IsNullOrWhiteSpace(manifest.ModName) ? "Legacy" : manifest.ModName!;
+                StampManifestOwnership(manifest, modName, modsRoot);
+                result.Add(new LoadedModManifest(modName, modsRoot, legacyPath, manifest));
+            }
+            catch (Exception ex)
+            {
+                PaeAndroidLog.Error($"Failed to load legacy manifest '{legacyPath}': {ex}");
+            }
+        }
+
+        return result;
+    }
+
+    static void StampManifestOwnership(HookManifest manifest, string modName, string modDir)
+    {
+        foreach (var h in manifest.Hooks)
+        {
+            h.ModName = modName;
+            h.ModDir = modDir;
+        }
+        foreach (var s in manifest.StartupHooks)
+        {
+            s.ModName = modName;
+            s.ModDir = modDir;
+        }
+    }
+
+    static void RegisterModDirectories(IEnumerable<string> modDirs)
+    {
+        lock (ModDirGate)
+        {
+            RegisteredModDirs.Clear();
+            foreach (string dir in modDirs)
+            {
+                if (!string.IsNullOrWhiteSpace(dir) &&
+                    Directory.Exists(dir) &&
+                    !RegisteredModDirs.Contains(dir, StringComparer.OrdinalIgnoreCase))
+                {
+                    RegisteredModDirs.Add(dir);
+                }
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -122,6 +252,17 @@ public static class PaeIl2CppBootstrap
             }
 
             string fileName = name.Name + ".dll";
+            string[] extraModDirs;
+            lock (ModDirGate)
+                extraModDirs = RegisteredModDirs.ToArray();
+
+            foreach (string modDir in extraModDirs)
+            {
+                string modCandidate = Path.Combine(modDir, fileName);
+                if (File.Exists(modCandidate))
+                    return hostAlc.LoadFromAssemblyPath(modCandidate);
+            }
+
             foreach (string dir in new[] { Path.Combine(paeDir, "mods"), Path.Combine(paeDir, "stubs"), paeDir, Path.Combine(paeDir, "bcl") })
             {
                 string candidate = Path.Combine(dir, fileName);
@@ -261,9 +402,15 @@ public static class PaeIl2CppBootstrap
             il2cpp,
             methodInfo,
             group.Hooks,
-            entry => ResolveHookMethod(bridge.PaeDir, entry.HookAssembly, entry.HookType, entry.HookMethod, entry.HookMethodToken, entry.SingletonField),
+            entry => ResolveHookMethod(bridge.PaeDir, entry.HookAssembly, entry.HookType, entry.HookMethod, entry.HookMethodToken, entry.SingletonField, entry.ModDir),
             group.SlotOverrides,
             bridge.LibIl2CppBase);
+
+        if (slot.BeforeHooks.Count == 0 && slot.AfterHooks.Count == 0 && slot.SlotGuards.Count == 0)
+        {
+            PaeAndroidLog.Warn($"Skipping native detour for {group.TypeName}.{group.MethodName}: no hooks bound cleanly.");
+            return false;
+        }
 
         Delegate detour = Il2CppHookEngine.BuildTrampolineDelegate(slot);
         var gcHandle = GCHandle.Alloc(detour);
@@ -275,12 +422,12 @@ public static class PaeIl2CppBootstrap
         IntPtr stub = bridge.HookAddress(targetAddr, detourPtr, out IntPtr origPtr, out int errNo);
         if (stub == IntPtr.Zero)
         {
-            PaeAndroidLog.Error($"ShadowHook failed for {group.TypeName}.{group.MethodName}: errno={errNo}");
+            PaeAndroidLog.Error($"Native hook failed for {group.TypeName}.{group.MethodName}: errno={errNo}");
             return false;
         }
 
         slot.OrigPtr = origPtr;
-        PaeAndroidLog.Info($"Hooked {group.TypeName}.{group.MethodName} ({group.Hooks.Count} hook(s), {group.SlotOverrides.Count} slot guard(s), stub=0x{stub:X}, orig=0x{origPtr:X})");
+        PaeAndroidLog.Info($"Hooked {group.TypeName}.{group.MethodName} ({slot.BeforeHooks.Count + slot.AfterHooks.Count} hook(s), {slot.SlotGuards.Count} slot guard(s), stub=0x{stub:X}, orig=0x{origPtr:X})");
         return true;
     }
 
@@ -288,6 +435,7 @@ public static class PaeIl2CppBootstrap
     {
         foreach (var entry in startupHooks)
         {
+            string modTag = string.IsNullOrEmpty(entry.ModName) ? entry.HookAssembly : entry.ModName!;
             try
             {
                 var (method, singleton) = ResolveHookMethod(
@@ -296,13 +444,14 @@ public static class PaeIl2CppBootstrap
                     entry.HookType,
                     entry.HookMethod,
                     entry.HookMethodToken,
-                    entry.SingletonField);
+                    entry.SingletonField,
+                    entry.ModDir);
                 method.Invoke(singleton, Array.Empty<object?>());
-                PaeAndroidLog.Info($"RunAtGameStart executed '{entry.Name}'.");
+                PaeAndroidLog.Info($"RunAtGameStart [{modTag}] executed '{entry.Name}'.");
             }
             catch (Exception ex)
             {
-                PaeAndroidLog.Error($"Exception in RunAtGameStart '{entry.Name}': {ex}");
+                PaeAndroidLog.Error($"Exception in RunAtGameStart [{modTag}] '{entry.Name}': {ex}");
             }
         }
     }
@@ -313,9 +462,10 @@ public static class PaeIl2CppBootstrap
         string hookType,
         string hookMethod,
         uint hookMethodToken,
-        string? singletonField)
+        string? singletonField,
+        string? modDir = null)
     {
-        Assembly asm = LoadModAssembly(paeDir, hookAssembly);
+        Assembly asm = LoadModAssembly(paeDir, hookAssembly, modDir);
         Type type = asm.GetType(hookType, throwOnError: true)!;
 
         const BindingFlags Flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance | BindingFlags.DeclaredOnly;
@@ -346,20 +496,30 @@ public static class PaeIl2CppBootstrap
         return (method, singleton);
     }
 
-    static Assembly LoadModAssembly(string paeDir, string hookAssembly)
+    static Assembly LoadModAssembly(string paeDir, string hookAssembly, string? modDir = null)
     {
         string modFile = hookAssembly.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
             ? hookAssembly
             : hookAssembly + ".dll";
-        if (LoadedModAssemblies.TryGetValue(modFile, out var cached))
+
+        string? modPath = null;
+        if (!string.IsNullOrWhiteSpace(modDir))
+        {
+            string scopedPath = Path.Combine(modDir, modFile);
+            if (File.Exists(scopedPath))
+                modPath = scopedPath;
+        }
+        modPath ??= Path.Combine(paeDir, "mods", modFile);
+
+        string normalized = Path.GetFullPath(modPath);
+        if (LoadedModAssemblies.TryGetValue(normalized, out var cached))
             return cached;
 
-        string modPath = Path.Combine(paeDir, "mods", modFile);
-        if (!File.Exists(modPath))
-            throw new FileNotFoundException($"Mod assembly not found at '{modPath}'.", modPath);
+        if (!File.Exists(normalized))
+            throw new FileNotFoundException($"Mod assembly not found at '{normalized}'.", normalized);
 
-        var loaded = HostAlc.LoadFromAssemblyPath(modPath);
-        LoadedModAssemblies[modFile] = loaded;
+        var loaded = HostAlc.LoadFromAssemblyPath(normalized);
+        LoadedModAssemblies[normalized] = loaded;
         return loaded;
     }
 }

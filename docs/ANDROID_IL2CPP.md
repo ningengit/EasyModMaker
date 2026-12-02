@@ -84,9 +84,12 @@ static void ApplyMod(Patcher patcher)
 - **Tier 1 (unique string literal):** If the string literal index in `global-metadata.dat` is referenced exclusively by the target method (including its async/iterator state machines and lambdas), `PlainAndEasyInjector.Il2Cpp` appends the new UTF-8 string to `global-metadata.dat` and updates `StringLiterals[idx]` + header section offsets.
 - **Tier 2 (shared string literal):** If other methods also reference the same `global-metadata.dat` literal index, `Il2CppAndroidBackend` automatically installs a method-scoped runtime `StringSlotGuard` hook on the target method that swaps `*slotVa` to a GC-rooted `il2cpp_string_new_utf16` instance on entry and restores it in a `finally` block on exit—leaving all other callers untouched.
 
-### `Patcher.Install()` Deployment
+### `Patcher.Install()` & Multi-Mod Support
 
 `patcher.Install()` packs & signs the merged standalone APK, detects the package name from `AndroidManifest.xml`, runs `adb install -r` (automatically falling back to `adb uninstall <pkg>` + `adb install` on `INSTALL_FAILED_UPDATE_INCOMPATIBLE`), and runs `adb shell pm clear <pkg>` whenever `global-metadata.dat` was patched so Unity does not read stale cached metadata from private app storage.
+
+- **Per-mod layout:** Each mod is staged under `assets/pae/mods/<ModName>/` (`hooks.json` + mod `.dll`s), preserving any existing mod folders when re-packing an already-modded APK (and preserving `libmain_orig.so`). Legacy single `assets/pae/hooks.json` payloads remain supported as a fallback.
+- **Load order & chaining:** Mods load in alphabetical order (or via optional `assets/pae/load_order.txt`), sharing one ShadowHook detour per target RVA with chained handlers and per-mod error isolation. Override `<ModName>` via `Il2CppOptions.ModName` or `Il2CppAndroidOptions.ModName`, and remove a single mod from an extracted directory via `Patcher.UninstallMod(extractedDir, "<ModName>")`.
 
 Override `adb` / device target if needed via `Il2CppAndroidOptions.AdbPath`, `Il2CppAndroidOptions.AdbDeviceSerial` (`PAE_ADB_SERIAL` / `ANDROID_SERIAL`), and `Il2CppAndroidOptions.InstallApkPath`.
 

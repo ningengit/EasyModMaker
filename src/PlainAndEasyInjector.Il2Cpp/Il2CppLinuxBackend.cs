@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using Il2CppStudio.Core.Diagnostics;
 using Il2CppStudio.Core.Workspace;
 
@@ -13,6 +12,7 @@ public static class Il2CppLinuxOptions
     public static string? StubsDir { get; set; }
     public static string DotNetRuntimeVersion { get; set; } = "11.0.0";
     public static bool RequireNativeLibrary { get; set; }
+    public static string? ModName { get; set; }
 }
 
 internal sealed class Il2CppLinuxBackendFactory : IPatcherBackendFactory
@@ -89,20 +89,12 @@ internal sealed class Il2CppLinuxBackend : Il2CppBackendBase
         string runtimeDll = ResolveRuntimeDllPath(Il2CppLinuxOptions.RuntimeDllPath, "PAE_LINUX_RUNTIME_DLL");
         string paeLibDll = ResolvePlainAndEasyInjectorDll(runtimeDll);
         string? nativeSo = TryResolveNativeSoPath();
+        string modName = ResolveModName(Il2CppLinuxOptions.ModName);
 
         var (allModDlls, stubDlls, tempStubDir) = PrepareModsAndStubs();
         try
         {
             byte[]? patchedMetadataBytes = BuildPatchedMetadataBytes();
-
-            string paeDir = Path.Combine(targetDir, "pae");
-            if (Directory.Exists(paeDir))
-                Directory.Delete(paeDir, recursive: true);
-            Directory.CreateDirectory(paeDir);
-            string modsDir = Path.Combine(paeDir, "mods");
-            string stubsDir = Path.Combine(paeDir, "stubs");
-            Directory.CreateDirectory(modsDir);
-            Directory.CreateDirectory(stubsDir);
 
             // 1. Optional prebuilt native LD_PRELOAD library
             if (nativeSo != null)
@@ -121,48 +113,27 @@ internal sealed class Il2CppLinuxBackend : Il2CppBackendBase
                     "Build native/pae-linux on Linux x64 (cmake -S native/pae-linux -B native/pae-linux/build/x64 -DCMAKE_BUILD_TYPE=Release && cmake --build native/pae-linux/build/x64) and place libpae_linux.so next to the game executable.");
             }
 
-            // 2. Managed runtime + runtimeconfig + PlainAndEasyInjector
-            CopyFileAndOptionalPdb(runtimeDll, paeDir);
-            CopyFileAndOptionalPdb(paeLibDll, paeDir);
-            WriteRuntimeConfig(Path.Combine(paeDir, "PlainAndEasyInjector.Il2Cpp.Runtime.runtimeconfig.json"));
+            // 2. Additive per-mod staging under pae/mods/<ModName>/ + runtime + stubs + metadata backup
+            StageDesktopPayload(
+                targetDir: targetDir,
+                sourceGameDir: _paths.GameDir,
+                sourceMetadataPath: _paths.MetadataPath,
+                runtimeDll: runtimeDll,
+                paeLibDll: paeLibDll,
+                dotNetRuntimeVersion: Il2CppLinuxOptions.DotNetRuntimeVersion,
+                modName: modName,
+                manifest: Manifest,
+                allModDlls: allModDlls,
+                stubDlls: stubDlls,
+                patchedMetadataBytes: patchedMetadataBytes,
+                backupMetadataInPlace: backupMetadataInPlace,
+                beforeMetadataWrite: backupMetadataInPlace ? ReleaseWorkspace : null);
 
-            // 3. Mod DLLs + generated stub assemblies
-            foreach (string modDll in allModDlls)
-                CopyFileAndOptionalPdb(modDll, modsDir);
-            foreach (string stubDll in stubDlls)
-                File.Copy(stubDll, Path.Combine(stubsDir, Path.GetFileName(stubDll)), overwrite: true);
-
-            // 4. hooks.json manifest
-            var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
-            File.WriteAllText(Path.Combine(paeDir, "hooks.json"), JsonSerializer.Serialize(Manifest, jsonOpts));
-
-            // 5. Launch helper script using LD_PRELOAD
+            // 3. Launch helper script using LD_PRELOAD
             WriteLaunchScript(Path.Combine(targetDir, "run_modded.sh"), _paths.ExecutablePath);
 
-            // 6. Tier 1 patched global-metadata.dat (backing up untouched original on in-place Install)
-            if (patchedMetadataBytes != null)
-            {
-                string relMeta = Path.GetRelativePath(_paths.GameDir, _paths.MetadataPath);
-                string targetMeta = Path.Combine(targetDir, relMeta);
-                Directory.CreateDirectory(Path.GetDirectoryName(targetMeta)!);
-
-                if (backupMetadataInPlace)
-                {
-                    ReleaseWorkspace();
-                    string backupDir = Path.Combine(_paths.GameDir, "_PlainAndEasyInjector_backup");
-                    string backupMeta = Path.Combine(backupDir, "global-metadata.dat");
-                    if (!File.Exists(backupMeta) && File.Exists(_paths.MetadataPath))
-                    {
-                        Directory.CreateDirectory(backupDir);
-                        File.Copy(_paths.MetadataPath, backupMeta, overwrite: false);
-                    }
-                }
-
-                File.WriteAllBytes(targetMeta, patchedMetadataBytes);
-            }
-
             Console.WriteLine(
-                $"[PlainAndEasyInjector] Staged Linux IL2CPP mod into '{targetDir}' " +
+                $"[PlainAndEasyInjector] Staged Linux IL2CPP mod '{modName}' into '{targetDir}' " +
                 $"({Manifest.Hooks.Count} hook(s), {Manifest.StartupHooks.Count} startup(s), {Manifest.StringSlotOverrides.Count} Tier-2 slot guard(s)" +
                 (patchedMetadataBytes != null ? ", Tier-1 metadata patched" : "") + ").");
         }
@@ -215,33 +186,6 @@ internal sealed class Il2CppLinuxBackend : Il2CppBackendBase
         }
     }
 
-    static void CopyFileAndOptionalPdb(string dllPath, string destDir)
-    {
-        string fileName = Path.GetFileName(dllPath);
-        File.Copy(dllPath, Path.Combine(destDir, fileName), overwrite: true);
-        string pdb = Path.ChangeExtension(dllPath, ".pdb");
-        if (File.Exists(pdb))
-            File.Copy(pdb, Path.Combine(destDir, Path.GetFileName(pdb)), overwrite: true);
-    }
-
-    static void WriteRuntimeConfig(string path)
-    {
-        var config = new
-        {
-            runtimeOptions = new
-            {
-                tfm = "net11.0",
-                framework = new
-                {
-                    name = "Microsoft.NETCore.App",
-                    version = Il2CppLinuxOptions.DotNetRuntimeVersion,
-                },
-                rollForward = "LatestMinor",
-            },
-        };
-        File.WriteAllText(path, JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
-    }
-
     static void CopyGameTree(string sourceDir, string destDir)
     {
         foreach (string dir in Directory.GetDirectories(sourceDir, "*", SearchOption.TopDirectoryOnly))
@@ -266,15 +210,6 @@ internal sealed class Il2CppLinuxBackend : Il2CppBackendBase
             }
             File.Copy(file, Path.Combine(destDir, name), overwrite: true);
         }
-    }
-
-    static void CopyDirectoryRecursive(string sourceDir, string destDir)
-    {
-        Directory.CreateDirectory(destDir);
-        foreach (string file in Directory.GetFiles(sourceDir, "*", SearchOption.TopDirectoryOnly))
-            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
-        foreach (string sub in Directory.GetDirectories(sourceDir, "*", SearchOption.TopDirectoryOnly))
-            CopyDirectoryRecursive(sub, Path.Combine(destDir, Path.GetFileName(sub)));
     }
 
     static string? TryResolveNativeSoPath()

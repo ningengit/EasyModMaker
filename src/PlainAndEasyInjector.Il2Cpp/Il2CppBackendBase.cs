@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
+using System.Text.Json;
 using Il2CppStudio.Core.Metadata;
 using Il2CppStudio.Core.Registration;
 using Il2CppStudio.Core.Workspace;
@@ -9,7 +10,13 @@ using StudioTypeEnum = Il2CppStudio.Core.Registration.Il2CppTypeEnum;
 
 namespace PlainAndEasyInjector.Il2Cpp;
 
-/// <summary>Auto-registers Android and Windows IL2CPP backends with <see cref="Patcher"/>.</summary>
+/// <summary>Shared configuration options across IL2CPP backends.</summary>
+public static class Il2CppOptions
+{
+    public static string? ModName { get; set; }
+}
+
+/// <summary>Auto-registers Android, Windows, and Linux IL2CPP backends with <see cref="Patcher"/>.</summary>
 public static class Il2CppBackendRegistration
 {
     static int _registered;
@@ -288,6 +295,137 @@ internal abstract class Il2CppBackendBase : IPatcherBackend
             HookMethodToken = (uint)hookMethod.MetadataToken,
             SingletonField = singletonField,
         });
+    }
+
+    protected string ResolveModName(string? explicitOverride = null)
+    {
+        string? raw = !string.IsNullOrWhiteSpace(explicitOverride)
+            ? explicitOverride
+            : !string.IsNullOrWhiteSpace(Il2CppOptions.ModName)
+                ? Il2CppOptions.ModName
+                : _modAssemblyPaths.Count > 0
+                    ? Path.GetFileNameWithoutExtension(_modAssemblyPaths[0])
+                    : null;
+
+        return SanitizeModName(raw);
+    }
+
+    internal static string SanitizeModName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return "DefaultMod";
+
+        char[] invalid = Path.GetInvalidFileNameChars();
+        char[] chars = raw.Trim().ToCharArray();
+        for (int i = 0; i < chars.Length; i++)
+        {
+            if (Array.IndexOf(invalid, chars[i]) >= 0 || chars[i] is '/' or '\\')
+                chars[i] = '_';
+        }
+
+        string cleaned = new string(chars);
+        return cleaned is "" or "." or ".." ? "DefaultMod" : cleaned;
+    }
+
+    internal static void StageDesktopPayload(
+        string targetDir,
+        string sourceGameDir,
+        string sourceMetadataPath,
+        string runtimeDll,
+        string paeLibDll,
+        string dotNetRuntimeVersion,
+        string modName,
+        HookManifest manifest,
+        IReadOnlyList<string> allModDlls,
+        IReadOnlyList<string> stubDlls,
+        byte[]? patchedMetadataBytes,
+        bool backupMetadataInPlace,
+        Action? beforeMetadataWrite = null)
+    {
+        string safeModName = SanitizeModName(modName);
+        string paeDir = Path.Combine(targetDir, "pae");
+        string modsRoot = Path.Combine(paeDir, "mods");
+        string modDir = Path.Combine(modsRoot, safeModName);
+        string stubsDir = Path.Combine(paeDir, "stubs");
+
+        Directory.CreateDirectory(paeDir);
+        Directory.CreateDirectory(modsRoot);
+        Directory.CreateDirectory(stubsDir);
+
+        // Replace only this mod's folder so other installed mods stay untouched.
+        if (Directory.Exists(modDir))
+            Directory.Delete(modDir, recursive: true);
+        Directory.CreateDirectory(modDir);
+
+        CopyFileAndOptionalPdb(runtimeDll, paeDir);
+        CopyFileAndOptionalPdb(paeLibDll, paeDir);
+        WriteRuntimeConfig(Path.Combine(paeDir, "PlainAndEasyInjector.Il2Cpp.Runtime.runtimeconfig.json"), dotNetRuntimeVersion);
+
+        foreach (string modDll in allModDlls)
+            CopyFileAndOptionalPdb(modDll, modDir);
+        foreach (string stubDll in stubDlls)
+            File.Copy(stubDll, Path.Combine(stubsDir, Path.GetFileName(stubDll)), overwrite: true);
+
+        manifest.ModName = safeModName;
+        var jsonOpts = new JsonSerializerOptions { WriteIndented = true };
+        File.WriteAllText(Path.Combine(modDir, "hooks.json"), JsonSerializer.Serialize(manifest, jsonOpts));
+
+        if (patchedMetadataBytes != null)
+        {
+            beforeMetadataWrite?.Invoke();
+            string relMeta = Path.GetRelativePath(sourceGameDir, sourceMetadataPath);
+            string targetMeta = Path.Combine(targetDir, relMeta);
+            Directory.CreateDirectory(Path.GetDirectoryName(targetMeta)!);
+
+            if (backupMetadataInPlace)
+            {
+                string backupDir = Path.Combine(sourceGameDir, "_PlainAndEasyInjector_backup");
+                string backupMeta = Path.Combine(backupDir, "global-metadata.dat");
+                if (!File.Exists(backupMeta) && File.Exists(sourceMetadataPath))
+                {
+                    Directory.CreateDirectory(backupDir);
+                    File.Copy(sourceMetadataPath, backupMeta, overwrite: false);
+                }
+            }
+
+            File.WriteAllBytes(targetMeta, patchedMetadataBytes);
+        }
+    }
+
+    internal static void CopyFileAndOptionalPdb(string dllPath, string destDir)
+    {
+        string fileName = Path.GetFileName(dllPath);
+        File.Copy(dllPath, Path.Combine(destDir, fileName), overwrite: true);
+        string pdb = Path.ChangeExtension(dllPath, ".pdb");
+        if (File.Exists(pdb))
+            File.Copy(pdb, Path.Combine(destDir, Path.GetFileName(pdb)), overwrite: true);
+    }
+
+    internal static void WriteRuntimeConfig(string path, string dotNetRuntimeVersion)
+    {
+        var config = new
+        {
+            runtimeOptions = new
+            {
+                tfm = "net11.0",
+                framework = new
+                {
+                    name = "Microsoft.NETCore.App",
+                    version = dotNetRuntimeVersion,
+                },
+                rollForward = "LatestMinor",
+            },
+        };
+        File.WriteAllText(path, JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    internal static void CopyDirectoryRecursive(string sourceDir, string destDir)
+    {
+        Directory.CreateDirectory(destDir);
+        foreach (string file in Directory.GetFiles(sourceDir, "*", SearchOption.TopDirectoryOnly))
+            File.Copy(file, Path.Combine(destDir, Path.GetFileName(file)), overwrite: true);
+        foreach (string sub in Directory.GetDirectories(sourceDir, "*", SearchOption.TopDirectoryOnly))
+            CopyDirectoryRecursive(sub, Path.Combine(destDir, Path.GetFileName(sub)));
     }
 
     protected byte[]? BuildPatchedMetadataBytes()
