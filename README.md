@@ -2,6 +2,72 @@
 
 Modular, game-agnostic C# Unity **Mono** and **IL2CPP** (Android ARM64, Windows x64, Linux x64) modding toolkit (MIT license).
 
+Write one C# mod—hook methods, intercept/modify arguments, run startup code, and patch Unity textures, audio, or serialized fields—without dealing with Harmony boilerplate or manual IL2CPP interop.
+
+## Quick Start
+
+### 1. Code Hooking (`PlainAndEasyInjector`)
+
+Hook any Unity game method with `AddBeforeRun`, `AddAfterRun`, or `RunAtGameStart`. The same API works across **Mono** and **IL2CPP** (Windows, Linux, and Android), and multiple independent mods can hook the same method cleanly.
+
+```csharp
+using PlainAndEasyInjector;
+
+var patcher = Patcher.Open(@"C:\Path\To\Game"); // or a .apk / Linux game directory
+
+// Run code once as soon as the game boots
+patcher.RunAtGameStart(() =>
+{
+    PaeLog.Info("Hello from my mod!");
+});
+
+// Run BEFORE a method executes (return false to skip the original method)
+patcher.Method<PlayerScript>(nameof(PlayerScript.Update))
+    .AddBeforeRun((PlayerScript self) =>
+    {
+        // Inspect or modify state before Update() runs
+        return true;
+    });
+
+// Run AFTER a method executes
+patcher.Method<GameControllerScript>(nameof(GameControllerScript.Start))
+    .AddAfterRun((GameControllerScript self) =>
+    {
+        PaeLog.Info("GameController started!");
+    });
+
+// Install additively into pae/mods/<ModName>/ (preserves other installed mods)
+patcher.Install();
+```
+
+To remove a single mod without touching other installed mods or backups:
+
+```csharp
+Patcher.UninstallMod(@"C:\Path\To\Game", "MyModName");
+```
+
+### 2. Asset Patching (`AssetBundleModifier` & `AssetBundleModifier.Media`)
+
+Replace textures, sprites, audio clips, or serialized `MonoBehaviour` fields offline with automatic backups:
+
+```csharp
+using AssetBundleModifier;
+using AssetBundleModifier.Media;
+
+var plan = new ModPlan();
+plan.ReplaceTexture(MyGameAssets.TitleLogo, "assets/custom_logo.png");
+plan.ReplaceAudio(MyGameAssets.MenuMusic, "assets/custom_theme.ogg");
+
+var patcher = new AssetPatcher(@"C:\Path\To\Game_Data", backupStore);
+patcher.Apply(plan);
+```
+
+### 3. Multi-Mod Support (IL2CPP)
+
+On Windows, Linux, and Android IL2CPP, each mod installs into its own folder under `pae/mods/<ModName>/`. Multiple mods load in alphabetical order (or via an optional `pae/load_order.txt`), share a single native detour per target method, and chain their `Before` / `ModifyArgs` / `After` callbacks with per-mod error isolation.
+
+---
+
 ## Projects
 
 ### Core & Mono
@@ -11,15 +77,15 @@ Modular, game-agnostic C# Unity **Mono** and **IL2CPP** (Android ARM64, Windows 
 - **`src/AssetBundleModifier.Generator`** (`net10.0;net11.0`, local CLI tool, not packed): `sync-types` generator producing strongly-typed `Handle<T>` and `MonoBehaviour` address classes from a game's Unity data.
 
 ### IL2CPP (Android ARM64, Windows x64, Linux x64)
-- **`src/PlainAndEasyInjector.Il2Cpp`** (`net11.0`, local tool/library): Clean-room IL2CPP backend for `PlainAndEasyInjector` supporting Android ARM64 (`arm64-v8a`), Windows x64 (`win-x64`), and Linux x64 (`linux-x64`) Unity IL2CPP games (single & split-APK merging, Windows/Linux `GameAssembly` locators, publicized stub generation, ARM64 + x86-64 string-literal scanners, `global-metadata.dat` patching, 16 KB aligned APK packaging/signing, `adb` deployment, Windows `version.dll` proxy staging, and Linux `LD_PRELOAD` staging). See [docs/ANDROID_IL2CPP.md](docs/ANDROID_IL2CPP.md), [docs/il2cpp-windows.md](docs/il2cpp-windows.md), and [docs/il2cpp-linux.md](docs/il2cpp-linux.md).
-- **`src/PlainAndEasyInjector.Il2Cpp.Runtime`** (`net11.0`): In-game CoreCLR runtime host, `DynamicMethod` trampoline engine, `StringSlotGuard`, `Il2CppApi` wrapper, and `IMemberAccessBackend` for IL2CPP (Android ARM64, Windows x64, & Linux x64).
+- **`src/PlainAndEasyInjector.Il2Cpp`** (`net11.0`, local tool/library): Clean-room IL2CPP backend for `PlainAndEasyInjector` supporting Android ARM64 (`arm64-v8a`), Windows x64 (`win-x64`), and Linux x64 (`linux-x64`) Unity IL2CPP games (single & split-APK merging, Windows/Linux `GameAssembly` locators, publicized stub generation, ARM64 + x86-64 string-literal scanners, `global-metadata.dat` patching, 16 KB aligned APK packaging/signing, `adb` deployment, Windows `version.dll` proxy staging, Linux `LD_PRELOAD` staging, and additive multi-mod staging). See [docs/ANDROID_IL2CPP.md](docs/ANDROID_IL2CPP.md), [docs/il2cpp-windows.md](docs/il2cpp-windows.md), and [docs/il2cpp-linux.md](docs/il2cpp-linux.md).
+- **`src/PlainAndEasyInjector.Il2Cpp.Runtime`** (`net11.0`): In-game CoreCLR runtime host, multi-mod manifest discovery & hook chaining, `DynamicMethod` trampoline engine, `StringSlotGuard`, `Il2CppApi` wrapper, and `IMemberAccessBackend` for IL2CPP (Android ARM64, Windows x64, & Linux x64).
 - **`native/pae-android`** (CMake / NDK r27+, MIT-licensed ShadowHook 2.x): Native `libmain.so` proxy + `libpae_native.so` CoreCLR bootstrapper (`arm64-v8a`, 16 KB ELF alignment).
 - **`native/pae-win`** (CMake / MSVC x64, BSD-2-Clause MinHook 1.3.4): Native `version.dll` drop-in proxy + `hostfxr`/`nethost` CoreCLR bootstrapper (`win-x64`).
 - **`native/pae-linux`** (CMake / GCC/Clang x64, BSL-1.0 SafetyHook 0.6.4 + MIT Zydis): Native `libpae_linux.so` `LD_PRELOAD` injector + `hostfxr`/`nethost` CoreCLR bootstrapper (`linux-x64`).
 
 ### Tests
 - **`tests/AssetBundleModifier.Tests`** (`net472;net10.0;net11.0`): xUnit v3 test suite.
-- **`tests/PlainAndEasyInjector.Il2Cpp.Tests`** (`net11.0`): xUnit v3 tests for the IL2CPP hook engine, metadata patcher, ARM64 & x86-64 literal scanners, Android/Windows/Linux locators, split-APK workspace, AXML parser, and `adb` deployer.
+- **`tests/PlainAndEasyInjector.Il2Cpp.Tests`** (`net11.0`): xUnit v3 tests for the IL2CPP hook engine, multi-mod chaining/staging, metadata patcher, ARM64 & x86-64 literal scanners, Android/Windows/Linux locators, split-APK workspace, AXML parser, and `adb` deployer.
 
 ## Building
 
